@@ -164,6 +164,7 @@ Either train your own:
 ```bash
 # Dataset must follow: chest_xray_dataset/{train,val}/{Normal,Pneumonia,Tuberculosis}/*.png
 python train_model.py                          # frozen backbone, ImageNet init (as author intended)
+python import_kaggle_dataset.py --pneumonia-root raw_data --tb-root raw_data  # merge Kaggle exports
 python train_model.py --finetune full --epochs 10 --lr 3e-4
 python train_model.py --pretrained false       # offline run: random-init backbone
 ```
