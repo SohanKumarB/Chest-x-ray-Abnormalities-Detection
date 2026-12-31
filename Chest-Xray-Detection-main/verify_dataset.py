@@ -1,8 +1,12 @@
 
+import argparse
 import os
 
-# Dataset location
-DATASET_PATH = "chest_xray_dataset"
+parser = argparse.ArgumentParser(description=__doc__ or "Verify dataset layout and image counts.")
+parser.add_argument("--dataset-path", default="chest_xray_dataset")
+args = parser.parse_args()
+
+DATASET_PATH = args.dataset_path
 
 splits = ["train", "val", "test"]
 classes = ["Normal", "Pneumonia", "Tuberculosis"]

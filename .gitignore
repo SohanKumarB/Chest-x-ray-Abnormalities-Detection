@@ -1,0 +1,10 @@
+# Local environments / tooling
+.venv/
+venv/
+__pycache__/
+*.pyc
+
+# Generated run artifacts
+outputs/
+scratch/
+Chest-Xray-Detection-main/outputs/

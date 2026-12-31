@@ -37,7 +37,7 @@ The goal is to develop an AI-assisted analysis system that can support research 
 | Streamlit          | Web application interface                |
 | Jupyter Notebook   | Model experimentation                    |
 
-_The exact libraries and frameworks used may vary between individual modules._
+_The Streamlit app and all CLI scripts run on PyTorch; TensorFlow/Keras is only used by the archival notebooks. OpenCV is not required._
 
 ## ⚙️ System Architecture
 
@@ -98,98 +98,103 @@ These metrics help assess the classification performance of the trained model.
 ```text
 Chest-Xray-Detection/
 │
-├── app.py
-├── train_model.py
-├── evaluate_model.py
-├── gradcam.py
-├── input.py
-├── verify_dataset.py
-├── view_xray.py
-├── visualize_preprocessing.py
+├── app.py                    # Streamlit app (EfficientNet-B0 + Grad-CAM)
+├── cxr.py                    # Shared inference/Grad-CAM helpers
+├── train_model.py            # CLI trainer (--pretrained/--finetune/--epochs/...)
+├── evaluate_model.py         # Headless test-set evaluation + confusion matrix
+├── gradcam.py                # Headless Grad-CAM CLI (no tkinter)
+├── input.py                  # Preprocessing report CLI (no tkinter)
+├── verify_dataset.py         # Dataset layout checker
+├── view_xray.py              # Dataset preview CLI
+├── visualize_preprocessing.py # Preprocessing grid figure
 │
-├── model.ipynb
-├── tbsplit.ipynb
+├── model.ipynb               # Author's TensorFlow/Keras experiments (archival)
+├── tbsplit.ipynb             # Author's TB split notebook (archival, Windows paths)
 │
-├── models/
-│   ├── best_tb_model.keras
-│   ├── efficientnet_b0_best.pth
-│   └── final_tb_model.keras
+├── .streamlit/config.toml    # App theme (dark, teal accent)
+├── assets/banner.jpg         # App banner
+├── sample_images/            # Synthetic demo x-rays (NOT real patients)
 │
-├── dataset/
-│
-└── README.md
+├── models/                   # Expected location for *.pth (git-ignored)
+├── chest_xray_dataset/       # Expected dataset root (git-ignored)
+└── outputs/                  # Generated figures/reports (git-ignored)
 ```
 
 **Note:** Model weights and datasets are not included in this GitHub repository. The `models/` directory shows the expected location for locally available model files.
 
 ## 🚀 Getting Started
 
-Follow these instructions to set up the project locally.
+> **⚠️ Read this first:** Trained model weights (`models/efficientnet_b0_best.pth`) and the
+> training dataset (`chest_xray_dataset/`) are **not included** in this repository and are not
+> published as release assets. Without the checkpoint, the Streamlit app starts but cannot
+> analyze images (the sidebar shows **MODEL MISSING** and explains what to do).
 
 ### Prerequisites
 
-- Python 3.10 or compatible version.
-- Git.
-- Visual Studio Code or another Python IDE.
-- Required Python libraries.
-- Trained model weights.
+- Python 3.10+
+- Git
+- (Optional) an NVIDIA GPU for training
 
 ### 1. Clone the Repository
 
 ```bash
 git clone https://github.com/SohanKumarB/Chest-x-ray-Abnormalities-Detection.git
+cd Chest-x-ray-Abnormalities-Detection/Chest-Xray-Detection-main
 ```
 
-### 2. Navigate to the Project
+### 2. Create a Virtual Environment
 
 ```bash
-cd Chest-x-ray-Abnormalities-Detection
-cd Chest-Xray-Detection-main
+python -m venv .venv
+.venv/bin/pip install --upgrade pip   # Windows: .venv\Scripts\pip install --upgrade pip
 ```
 
-### 3. Create a Virtual Environment
+### 3. Install Dependencies
 
 ```bash
-python -m venv venv
+pip install -r requirements.txt
 ```
 
-Activate it on Windows:
+For GPU training, install the CUDA build of PyTorch from [pytorch.org](https://pytorch.org) instead of the default wheels.
 
-```powershell
-venv\Scripts\activate
-```
+### 4. Provide Model Weights
 
-### 4. Install Dependencies
-
-Install the dependencies required by the project:
+Either train your own:
 
 ```bash
-pip install streamlit tensorflow torch torchvision opencv-python numpy matplotlib pillow scikit-learn
+# Dataset must follow: chest_xray_dataset/{train,val}/{Normal,Pneumonia,Tuberculosis}/*.png
+python train_model.py                          # frozen backbone, ImageNet init (as author intended)
+python train_model.py --finetune full --epochs 10 --lr 3e-4
+python train_model.py --pretrained false       # offline run: random-init backbone
 ```
 
-### 5. Add Model Weights
+or place a compatible checkpoint at `models/efficientnet_b0_best.pth`. It must contain the keys
+`model_state_dict`, `class_names`, `class_to_idx`, `image_size`, `mean`, `std` (this is what
+`train_model.py` writes and `app.py` reads).
 
-Download or obtain the trained model weights separately and place the required files inside the `models/` directory.
-
-Expected model filenames:
-
-- `best_tb_model.keras`
-- `efficientnet_b0_best.pth`
-- `final_tb_model.keras`
-
-Use the model files that match the application's implementation.
-
-### 6. Run the Application
-
-If the application uses Streamlit, execute:
+### 5. Run the Application
 
 ```bash
 streamlit run app.py
 ```
 
-The application should open in your browser.
+The app opens in your browser. To try the upload → prediction → Grad-CAM flow without any
+dataset, use the three **synthetic** sample images in `sample_images/` (generated toy images —
+not real patients). The sidebar lets you load them with one click.
 
-_Note: The installation and execution commands should be checked against the actual imports and model-loading code in the repository._
+### 6. CLI Utilities (headless)
+
+All scripts run without a display (figures are saved to `outputs/`):
+
+```bash
+python verify_dataset.py                                   # dataset layout/counts
+python visualize_preprocessing.py                           # before/after preprocessing grid
+python input.py path/to/xray.png                           # preprocessing report + tensor
+python gradcam.py path/to/xray.png                         # prediction + Grad-CAM figure
+python evaluate_model.py                                    # test metrics + confusion matrix PNG
+python view_xray.py --dataset-path chest_xray_dataset       # quick dataset preview
+python train_model.py --help                                # training options
+```
 
 ## 📊 Expected Output
 

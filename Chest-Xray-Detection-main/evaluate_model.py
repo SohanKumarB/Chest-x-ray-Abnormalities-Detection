@@ -1,149 +1,84 @@
+"""Evaluate the trained checkpoint on the test split.
 
+Headless-safe (Agg backend). Saves the confusion matrix to disk.
+
+    python evaluate_model.py
+    python evaluate_model.py --dataset-path chest_xray_dataset --model-file models/efficientnet_b0_best.pth
+"""
+
+import argparse
 import os
-import torch
-import torch.nn as nn
 
-from torchvision import datasets, transforms
-from torchvision.models import efficientnet_b0
-from torch.utils.data import DataLoader
-
-from sklearn.metrics import (
-    accuracy_score,
-    classification_report,
-    confusion_matrix
-)
-
+import matplotlib
+matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import seaborn as sns
+import torch
+from sklearn.metrics import accuracy_score, classification_report, confusion_matrix
+from torch.utils.data import DataLoader
+from torchvision import datasets, transforms
 
+from cxr import IMAGENET_MEAN, IMAGENET_STD, load_model
 
-# ---------------- CONFIGURATION ----------------
-
-DATASET_PATH = "chest_xray_dataset"
-MODEL_FILE = "models/efficientnet_b0_best.pth"
-IMAGE_SIZE = 224
-BATCH_SIZE = 16
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument("--dataset-path", default="chest_xray_dataset")
+parser.add_argument("--model-file", default="models/efficientnet_b0_best.pth")
+parser.add_argument("--batch-size", type=int, default=16)
+parser.add_argument("--image-size", type=int, default=224)
+parser.add_argument("--output", default="outputs/confusion_matrix.png")
+args = parser.parse_args()
 
 device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 print("Using device:", device)
 
-
-# ---------------- LOAD MODEL CHECKPOINT ----------------
-
-checkpoint = torch.load(
-    MODEL_FILE,
-    map_location=device,
-    weights_only=True
-)
-
-class_names = checkpoint["class_names"]
-
-model = efficientnet_b0(weights=None)
-
-model.classifier[1] = nn.Linear(
-    model.classifier[1].in_features,
-    len(class_names)
-)
-
-model.load_state_dict(checkpoint["model_state_dict"])
-model = model.to(device)
-model.eval()
-
+model, class_names, checkpoint = load_model(args.model_file, device)
 print("Model loaded successfully!")
 print("Classes:", class_names)
 
-
-# ---------------- TEST DATASET ----------------
-
 test_transform = transforms.Compose([
-    transforms.Resize((IMAGE_SIZE, IMAGE_SIZE)),
+    transforms.Resize((args.image_size, args.image_size)),
     transforms.ToTensor(),
-    transforms.Normalize(
-        [0.485, 0.456, 0.406],
-        [0.229, 0.224, 0.225]
-    )
+    transforms.Normalize(IMAGENET_MEAN, IMAGENET_STD),
 ])
 
-test_dataset = datasets.ImageFolder(
-    os.path.join(DATASET_PATH, "test"),
-    transform=test_transform
-)
-
+test_dir = os.path.join(args.dataset_path, "test")
+test_dataset = datasets.ImageFolder(test_dir, transform=test_transform)
 if test_dataset.class_to_idx != checkpoint["class_to_idx"]:
-    raise ValueError("Test dataset class mapping mismatch!")
+    raise ValueError(
+        f"Test dataset class mapping {test_dataset.class_to_idx} does not match "
+        f"checkpoint {checkpoint['class_to_idx']}!")
 
-test_loader = DataLoader(
-    test_dataset,
-    batch_size=BATCH_SIZE,
-    shuffle=False,
-    num_workers=0
-)
-
+test_loader = DataLoader(test_dataset, batch_size=args.batch_size,
+                         shuffle=False, num_workers=0)
 print("Test images:", len(test_dataset))
 
-
-# ---------------- PREDICTIONS ----------------
-
-all_labels = []
-all_predictions = []
-
+all_labels, all_predictions = [], []
 with torch.no_grad():
-
     for images, labels in test_loader:
-
-        images = images.to(device)
-
-        outputs = model(images)
-        predictions = torch.argmax(outputs, dim=1)
-
+        outputs = model(images.to(device))
         all_labels.extend(labels.tolist())
-        all_predictions.extend(predictions.cpu().tolist())
-
-
-# ---------------- METRICS ----------------
+        all_predictions.extend(outputs.argmax(1).cpu().tolist())
 
 accuracy = accuracy_score(all_labels, all_predictions)
-
 print("\n========== TEST RESULTS ==========")
 print(f"Test Accuracy: {accuracy * 100:.2f}%")
-
 print("\nClassification Report:\n")
-
 print(classification_report(
-    all_labels,
-    all_predictions,
+    all_labels, all_predictions,
     labels=list(range(len(class_names))),
-    target_names=class_names,
-    zero_division=0
-))
+    target_names=class_names, zero_division=0))
 
-
-# ---------------- CONFUSION MATRIX ----------------
-
-cm = confusion_matrix(
-    all_labels,
-    all_predictions,
-    labels=list(range(len(class_names)))
-)
-
+cm = confusion_matrix(all_labels, all_predictions,
+                      labels=list(range(len(class_names))))
 plt.figure(figsize=(8, 6))
-
-sns.heatmap(
-    cm,
-    annot=True,
-    fmt="d",
-    cmap="Blues",
-    xticklabels=class_names,
-    yticklabels=class_names
-)
-
+sns.heatmap(cm, annot=True, fmt="d", cmap="Blues",
+            xticklabels=class_names, yticklabels=class_names)
 plt.title("EfficientNet-B0 Confusion Matrix")
 plt.xlabel("Predicted Class")
 plt.ylabel("Actual Class")
-
 plt.tight_layout()
-plt.show()
 
+os.makedirs(os.path.dirname(args.output) or ".", exist_ok=True)
+plt.savefig(args.output, dpi=150)
+print(f"Confusion matrix saved to: {args.output}")
 print("\nEvaluation completed successfully!")
-
-
