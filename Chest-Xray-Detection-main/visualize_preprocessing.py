@@ -1,67 +1,60 @@
-from pathlib import Path
-import random
-import matplotlib.pyplot as plt
-import numpy as np
-from PIL import Image
+"""Before/after preprocessing grid for one random train image per class.
 
-import torch
+Headless-safe. Writes the figure to disk instead of opening a window.
+
+    python visualize_preprocessing.py [--dataset-path chest_xray_dataset] [--output outputs/preprocessing_grid.png]
+"""
+
+import argparse
+import random
+from pathlib import Path
+
+import matplotlib
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt
+from PIL import Image
 from torchvision import transforms
 
-# Dataset location
-DATASET_DIR = Path("chest_xray_dataset")
+from cxr import IMAGENET_MEAN, IMAGENET_STD, IMAGE_SIZE, denormalize
 
 CLASSES = ["Normal", "Pneumonia", "Tuberculosis"]
 
-# EfficientNet-B0 preprocessing
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument("--dataset-path", default="chest_xray_dataset")
+parser.add_argument("--output", default="outputs/preprocessing_grid.png")
+args = parser.parse_args()
+
+DATASET_DIR = Path(args.dataset_path)
+
 preprocess = transforms.Compose([
-    transforms.Resize((224, 224)),
+    transforms.Resize((IMAGE_SIZE, IMAGE_SIZE)),
     transforms.ToTensor(),
-    transforms.Normalize(
-        mean=[0.485, 0.456, 0.406],
-        std=[0.229, 0.224, 0.225]
-    )
+    transforms.Normalize(mean=IMAGENET_MEAN, std=IMAGENET_STD),
 ])
 
-# Reverse normalization for displaying the processed image
-def denormalize(tensor):
-    mean = torch.tensor([0.485, 0.456, 0.406]).view(3, 1, 1)
-    std = torch.tensor([0.229, 0.224, 0.225]).view(3, 1, 1)
-
-    image = tensor.cpu() * std + mean
-    image = image.clamp(0, 1)
-
-    return image.permute(1, 2, 0).numpy()
-
-
 fig, axes = plt.subplots(3, 2, figsize=(10, 13))
+used_any = False
 
 for row, class_name in enumerate(CLASSES):
-
     folder = DATASET_DIR / "train" / class_name
-
-    images = list(folder.glob("*"))
+    images = list(folder.glob("*")) if folder.is_dir() else []
 
     if not images:
         print("No images found:", folder)
+        for col in range(2):
+            axes[row, col].axis("off")
         continue
 
+    used_any = True
     image_path = random.choice(images)
-
-    # Load original image
     original = Image.open(image_path).convert("RGB")
-
-    # Apply preprocessing
     processed = preprocess(original)
 
-    # Display original image
     axes[row, 0].imshow(original)
     axes[row, 0].set_title(f"{class_name} - Before Preprocessing")
     axes[row, 0].axis("off")
 
-    # Display processed image
-    processed_image = denormalize(processed)
-
-    axes[row, 1].imshow(processed_image)
+    axes[row, 1].imshow(denormalize(processed))
     axes[row, 1].set_title(f"{class_name} - After Preprocessing")
     axes[row, 1].axis("off")
 
@@ -71,4 +64,8 @@ for row, class_name in enumerate(CLASSES):
     print("Tensor data type:", processed.dtype)
 
 plt.tight_layout()
-plt.show()
+out = Path(args.output)
+out.parent.mkdir(parents=True, exist_ok=True)
+plt.savefig(out, dpi=150)
+print("\nSaved figure to:", out)
+raise SystemExit(0 if used_any else 1)

@@ -24,3 +24,7 @@ __pycache__/
 .env
 models/*.keras
 models/*.pth
+
+# Generated outputs
+outputs/
+*.pt
