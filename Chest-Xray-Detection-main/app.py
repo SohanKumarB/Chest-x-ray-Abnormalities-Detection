@@ -5,6 +5,7 @@ import hashlib
 import io
 import os
 import time
+from datetime import datetime
 from pathlib import Path
 
 import matplotlib.pyplot as plt
@@ -14,6 +15,8 @@ import torch
 from PIL import Image
 
 from cxr import load_model, preprocess, denormalize, predict_with_gradcam, IMAGE_SIZE, overlay_heatmap
+from history import save_analysis, load_analyses, export_csv_bytes, clear_analyses, count_analyses
+from pdf_report import create_pdf_report
 
 APP_DIR = Path(__file__).parent.resolve()
 MODEL_FILE = APP_DIR / "models" / "efficientnet_b0_best.pth"
@@ -145,8 +148,24 @@ def analyze(file_bytes: bytes, model_mtime: float, model_size: int):
 # ================= SIDEBAR =================
 
 with st.sidebar:
-    st.markdown("## 🩻 Chest X-ray AI")
+    st.markdown("""
+<div style="display:flex;align-items:center;gap:.65rem;margin-bottom:.1rem">
+  <svg width="34" height="34" viewBox="0 0 24 24" fill="none" stroke="#2dd4bf"
+       stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M12 4v8"/>
+    <path d="M12 8c-1.5 0-2.5.8-3 1.8"/>
+    <path d="M12 8c1.5 0 2.5.8 3 1.8"/>
+    <path d="M9 6.5C6.2 7.2 4 10.5 4 15.2c0 2.8 1.4 4.3 3.4 4.3 1.7 0 2.6-1.1 2.6-2.9V9.8"/>
+    <path d="M15 6.5c2.8.7 5 4 5 8.7 0 2.8-1.4 4.3-3.4 4.3-1.7 0-2.6-1.1-2.6-2.9V9.8"/>
+  </svg>
+  <div>
+    <div style="font-weight:700;font-size:1.15rem;color:#f0fdfa;line-height:1">Chest X-ray AI</div>
+    <div style="color:#5eead4;font-size:.68rem;letter-spacing:.12em;margin-top:.2rem">RESEARCH WORKSPACE</div>
+  </div>
+</div>""", unsafe_allow_html=True)
     st.caption("EfficientNet-B0 · Grad-CAM explainability")
+    st.radio("Workspace", ["Analysis", "History"], key="page",
+             horizontal=True, label_visibility="collapsed")
 
     st.markdown('<div class="section-title">Model status</div>', unsafe_allow_html=True)
     if model_state == "ok":
@@ -177,6 +196,33 @@ with st.sidebar:
 
     st.markdown('<div class="section-title">Stack</div>', unsafe_allow_html=True)
     st.caption("PyTorch · EfficientNet-B0 · Streamlit · Grad-CAM")
+
+# ================= HISTORY PAGE =================
+
+if st.session_state.get("page") == "History":
+    st.header("🕒 Analysis history")
+    st.caption("Stored locally in `outputs/history.db` — nothing leaves this machine.")
+    rows = load_analyses(limit=500)
+    if not rows:
+        st.info("No analyses yet. Run an X-ray analysis first.")
+    else:
+        st.caption(f"{count_analyses()} recorded analyses (showing latest {len(rows)})")
+        st.dataframe(
+            [{"ID": r["id"], "Time (UTC)": r["timestamp"], "File": r["filename"],
+               "Prediction": r["prediction"], "Confidence %": round(r["confidence"], 2)}
+             for r in rows],
+            use_container_width=True, hide_index=True)
+        col_a, col_b = st.columns(2)
+        with col_a:
+            st.download_button("⬇️ Export CSV", export_csv_bytes(),
+                               file_name="analysis_history.csv", mime="text/csv")
+        with col_b:
+            if st.checkbox("Confirm clear history"):
+                if st.button("🗑️ Clear history", type="primary"):
+                    deleted = clear_analyses()
+                    st.success(f"Deleted {deleted} record(s).")
+                    st.rerun()
+    st.stop()
 
 # ================= HERO =================
 
@@ -279,6 +325,18 @@ if image_bytes:
 
     # ---- Grad-CAM
     st.markdown('<div class="section-title">3 · Explainability — Grad-CAM</div>', unsafe_allow_html=True)
+    sha_full = hashlib.sha256(image_bytes).hexdigest()
+    if st.session_state.get("saved_digest") != sha_full:
+        try:
+            save_analysis(
+                filename=source_name, sha256=sha_full,
+                prediction=pred_name, confidence=float(probs[pred] * 100),
+                probabilities={n: float(p * 100) for n, p in zip(class_names, probs)},
+                elapsed_sec=result["elapsed"], device=str(device))
+            st.session_state["saved_digest"] = sha_full
+        except Exception as exc:
+            st.caption(f"⚠️ Could not persist analysis to history: {exc}")
+
     original_array = np.asarray(original_image.resize((IMAGE_SIZE, IMAGE_SIZE)))
     overlay = overlay_heatmap(original_image, cam, alpha=0.4)
 
@@ -334,6 +392,19 @@ Consult a qualified healthcare professional.
 """
     st.download_button("⬇️ Download analysis report (TXT)", report.encode(),
                        file_name=f"report_{digest}.txt", mime="text/plain")
+
+    pdf_bytes = create_pdf_report(
+        {"time": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+         "filename": source_name,
+         "digest": hashlib.sha256(image_bytes).hexdigest(),
+         "prediction": pred_name,
+         "confidence": float(probs[pred] * 100),
+         "probabilities": list(zip(class_names, probs)),
+         "elapsed": result["elapsed"],
+         "device": str(device)},
+        cam, original_image, info)
+    st.download_button("🧾 Download PDF report", pdf_bytes,
+                       file_name=f"report_{digest}.pdf", mime="application/pdf")
 
     # ---- Severity + disclaimer
     with st.expander("Why is severity not shown?"):

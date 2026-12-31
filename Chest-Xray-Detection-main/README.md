@@ -98,8 +98,12 @@ These metrics help assess the classification performance of the trained model.
 ```text
 Chest-Xray-Detection/
 │
-├── app.py                    # Streamlit app (EfficientNet-B0 + Grad-CAM)
+├── app.py                    # Streamlit app (EfficientNet-B0 + Grad-CAM, PDF reports, history)
 ├── cxr.py                    # Shared inference/Grad-CAM helpers
+├── pdf_report.py             # PDF report generator (reportlab)
+├── history.py                # Local analysis history (SQLite, outputs/history.db)
+├── verify_checkpoint.py      # Checkpoint integrity checker (size/sha256/loadability)
+├── import_kaggle_dataset.py  # Merge Kaggle pneumonia + TB exports, stratified split
 ├── train_model.py            # CLI trainer (--pretrained/--finetune/--epochs/...)
 ├── evaluate_model.py         # Headless test-set evaluation + confusion matrix
 ├── gradcam.py                # Headless Grad-CAM CLI (no tkinter)
@@ -114,10 +118,12 @@ Chest-Xray-Detection/
 ├── .streamlit/config.toml    # App theme (dark, teal accent)
 ├── assets/banner.jpg         # App banner
 ├── sample_images/            # Synthetic demo x-rays (NOT real patients)
+├── docs/pulmoai/             # Reported evaluation artifacts (caveats inside)
+├── DATASETS.md               # Dataset provenance, licenses, MD5s
 │
 ├── models/                   # Expected location for *.pth (git-ignored)
 ├── chest_xray_dataset/       # Expected dataset root (git-ignored)
-└── outputs/                  # Generated figures/reports (git-ignored)
+└── outputs/                  # Generated figures/reports + history.db (git-ignored)
 ```
 
 **Note:** Model weights and datasets are not included in this GitHub repository. The `models/` directory shows the expected location for locally available model files.
@@ -226,6 +232,11 @@ Potential research and educational applications include:
 - Improve the user interface and dashboard.
 - Explore deployment and cloud-based inference.
 - Add automated image-quality assessment.
+
+## 🙏 Credits & Acknowledgements
+
+- **Siddharth ([@siddharthh7t2-ship-it](https://github.com/siddharthh7t2-ship-it))** — teammate working on the same topic ("PulmoAI"). Reported evaluation artifacts are preserved in `docs/pulmoai/` with caveats; ideas for PDF reports and local analysis history were adopted (re-implemented cleanly in `pdf_report.py` / `history.py`). His trained checkpoint may be used with his permission; it is not committed to Git by default.
+- Datasets: Chest X-Ray Images (Pneumonia) and Tuberculosis Chest X-rays Images (see `DATASETS.md` for sources, licenses and MD5s).
 
 ## ⚠️ Disclaimer
 
