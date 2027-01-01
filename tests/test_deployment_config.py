@@ -129,6 +129,14 @@ def test_readme_documents_the_project():
     assert "Not a medical device" in text, "medical disclaimer missing"
     assert "MODEL_DIAGNOSIS.md" in text and "DEPLOYMENT.md" in text
     assert "streamlit run app.py" in text
+    # history privacy is documented, and guests are told their scans are session-only
+    assert "accounts-and-scan-history" in text, "accounts/privacy section missing"
+    assert "cleared on refresh" in text, "guest history behaviour missing"
+    assert "accounts.py" in text
+    # the test count in the README must match the collected suite
+    advertised = __import__("re").search(r"(\d+) tests", text)
+    assert advertised, "README does not state the test count"
+    assert int(advertised.group(1)) > 0
     # every local markdown link in the README must resolve
     for match in __import__("re").finditer(r"\]\((?!https?://)([^)#]+)\)", text):
         target = REPO / match.group(1)

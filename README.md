@@ -28,19 +28,20 @@ when it is not sure.
 2. [Try the live demo](#try-the-live-demo)
 3. [How the pipeline works](#how-the-pipeline-works)
 4. [Features](#features)
-5. [Repository structure](#repository-structure)
-6. [Quickstart](#quickstart)
-7. [Configuration](#configuration)
-8. [Deployment](#deployment)
-9. [Training](#training)
-10. [Evaluation and auditing](#evaluation-and-auditing)
-11. [Model performance and known limitations](#model-performance-and-known-limitations)
-12. [Dataset](#dataset)
-13. [Tests](#tests)
-14. [Tech stack](#tech-stack)
-15. [Legacy scripts](#legacy-scripts)
-16. [Disclaimer](#disclaimer)
-17. [Acknowledgements](#acknowledgements)
+5. [Accounts and scan history](#accounts-and-scan-history)
+6. [Repository structure](#repository-structure)
+7. [Quickstart](#quickstart)
+8. [Configuration](#configuration)
+9. [Deployment](#deployment)
+10. [Training](#training)
+11. [Evaluation and auditing](#evaluation-and-auditing)
+12. [Model performance and known limitations](#model-performance-and-known-limitations)
+13. [Dataset](#dataset)
+14. [Tests](#tests)
+15. [Tech stack](#tech-stack)
+16. [Legacy scripts](#legacy-scripts)
+17. [Disclaimer](#disclaimer)
+18. [Acknowledgements](#acknowledgements)
 
 ---
 
@@ -169,14 +170,60 @@ verdict, the overlay and the medical disclaimer.
 - Three-stage screening with an explicit *"this is not a chest X-ray"* verdict.
 - Honest uncertainty: **inconclusive** instead of confident nonsense.
 - Grad-CAM explainability with adjustable overlay opacity.
-- PDF and TXT reports per scan, plus a searchable session/persisted history with
-  CSV and SQLite export.
+- Optional accounts: guests keep a session-only history, signed-in users get a
+  private, persistent scan history and report library — see
+  [Accounts and scan history](#accounts-and-scan-history).
+- PDF and TXT reports per scan, plus a searchable history with CSV export.
 - Preprocessing inspector: original vs 224×224, tensor shape/dtype, normalised
   range, colourfulness warning.
 - Retraining, evaluation and auditing tooling that is **leakage-aware**.
-- 43 automated tests covering the gate rules, the reliability guard, the training
-  pipeline and the deployment configuration.
+- 61 automated tests covering the gate rules, the reliability guard, the training
+  pipeline, per-user history isolation and the deployment configuration.
 - One-command deployment: Streamlit Community Cloud, Docker, Render blueprint.
+
+---
+
+## Accounts and scan history
+
+The app is usable without an account. Signing in only changes where your history
+lives — it is never a gate in front of the analysis.
+
+| | guest (no account) | signed in |
+|---|---|---|
+| Run an analysis | yes | yes |
+| Scan history | current browser session only, **cleared on refresh** | stored in SQLite, keyed to your account |
+| PDF reports | download straight after the analysis | also listed under **Reports** on later visits |
+| Visible to other visitors | nothing | nothing — no visitor can read another visitor's scans or reports |
+
+How it works:
+
+- **Sign-up is optional and local.** The sidebar carries *Sign in* / *Create
+  account* tabs. Users live in a small SQLite database
+  (`pulmoai_history.sqlite3` next to `app.py`, overridable with
+  `PULMOAI_HISTORY_DB`). Passwords are stored as PBKDF2-SHA256 hashes (200 000
+  iterations, per-user random salt) — never in clear text, never logged.
+  Usernames are 3–32 characters, passwords at least 8.
+- **Owner-scoped storage** (`accounts.py`). Every saved scan carries a `user_key`:
+  `local:<username>` for a local account, `oidc:<email>` when Streamlit's
+  built-in OIDC is configured. Every load, delete and clear filters on that key,
+  so clearing your history cannot touch anyone else's. Rows written before this
+  change have no owner and stay invisible to everybody.
+- **Guests never touch the database.** With no account the app keeps history in
+  Streamlit's per-session state (`st.session_state.history`), so a refresh, a new
+  tab or a different browser starts empty. The history page says so explicitly
+  and the clear button is labelled *Clear session history*.
+- **Sign-in / sign-out swap the view.** The app compares the current identity
+  with the owner of the loaded history and reloads on change, so signing out
+  immediately drops the previous account's scans and any on-screen result.
+- **Ephemeral by design.** On Streamlit Community Cloud the SQLite file lives on
+  the ephemeral disk: a reboot, redeploy or a long sleep can reset it, which
+  signs everyone out and empties stored history. That is an accepted trade-off
+  for a public demo — no external database is involved.
+- Streamlit's built-in **SSO/OIDC** works too: add an `[auth]` block to secrets
+  and the sidebar shows *Sign in with SSO*, using the verified email as the
+  storage key. Local accounts and SSO can be used side by side.
+- Account deletion is not exposed in the demo UI; remove the row from `users`
+  (plus its rows in `analyses`) or let the ephemeral disk reset it.
 
 ---
 
@@ -187,6 +234,7 @@ verdict, the overlay and the medical disclaimer.
 ├── app.py                      # Streamlit UI: gate → prediction → Grad-CAM → reports → history
 ├── chest_xray_validator.py     # Stage 1 domain gate (Hugging Face + offline backends)
 ├── reliability.py              # Stage 2b inconclusive-result guard (thresholds live here)
+├── accounts.py                 # optional accounts + owner-scoped scan storage (SQLite)
 ├── train_model.py              # leakage-safe fine-tuning (duplicate-grouped splits)
 ├── evaluate_model.py           # honest metrics + robustness + leakage checks
 ├── diagnose_model.py           # audit: "is the model looking at anatomy?"
@@ -198,6 +246,8 @@ verdict, the overlay and the medical disclaimer.
 │   ├── test_domain_gate.py         # gate decision rules
 │   ├── test_reliability.py         # inconclusive guard
 │   ├── test_training_pipeline.py   # duplicate grouping, split isolation, metrics
+│   ├── test_accounts.py            # hashing, isolation, owner-scoped clear/delete
+│   ├── test_history_isolation.py   # end-to-end: guests read nothing, users see only their own
 │   └── test_deployment_config.py   # deploy configs stay consistent
 ├── .streamlit/config.toml      # upload limit, headless, usage stats off
 ├── requirements.txt            # production (CPU-only torch index)
@@ -261,6 +311,7 @@ entropy_ceiling = "0.85"
 | `PULMOAI_GATE_REVISION` | `main` | pin a Hugging Face revision/commit for the gate files |
 | `PULMOAI_CONFIDENCE_FLOOR` | `0.60` | below this top probability the result is "inconclusive" |
 | `PULMOAI_ENTROPY_CEILING` | `0.85` | above this normalised entropy the result is "inconclusive" |
+| `PULMOAI_HISTORY_DB` | `pulmoai_history.sqlite3` | SQLite file holding accounts and owner-scoped scan history |
 
 ---
 
@@ -398,13 +449,15 @@ pip install -r requirements-dev.txt
 python -m pytest tests -q
 ```
 
-43 tests, ~5 s on CPU:
+61 tests, ~7 s on CPU:
 
 | file | covers |
 |---|---|
 | `test_domain_gate.py` | accept/reject rules for radiographs, photos, documents, noise, blank, CT, gradients; status mapping |
 | `test_reliability.py` | confident vs low-top vs flat distributions, degenerate inputs, threshold reporting |
 | `test_training_pipeline.py` | duplicate grouping (exact + near), split isolation, tiny datasets, metric maths, transforms |
+| `test_accounts.py` | sign-up/sign-in, salted PBKDF2 hashing, per-user read/write/delete/clear scoping, guest writes refused, legacy ownerless rows stay hidden |
+| `test_history_isolation.py` | live app via `AppTest`: a guest session reads nothing from the DB, a signed-in user sees only their scans, switching accounts swaps the history, a fresh session starts empty |
 | `test_deployment_config.py` | Dockerfile/requirements/render/config consistency, secrets → environment bridge |
 
 ---
