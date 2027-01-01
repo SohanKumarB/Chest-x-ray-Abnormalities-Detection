@@ -141,7 +141,7 @@ background/exposure, not texture.
   require: no disease label on blank/noise images, and a stable label under
   the white-margin probe.
 
-### Short term (the actual fix — needs your dataset, which is not in this repo)
+### Short term (the actual fix — implemented in §4; you supply the dataset)
 
 1. **Clean the splits.**
    * MD5/SHA-256 every file, drop duplicates across all classes.
@@ -172,13 +172,74 @@ background/exposure, not texture.
 
 ---
 
-## 4. Files referenced
+## 4. Implemented tooling
+
+`train_model.py` and `evaluate_model.py` have been rewritten so the fixes above
+are the default behaviour.
+
+### Retrain
+
+```bash
+python train_model.py --data chest_xray_dataset
+```
+
+* Hashes every image (SHA-256) and perceptually hashes it (dHash) so exact and
+  near duplicates are merged into one group; a group is placed in exactly one
+  split, so the same picture can never be trained on and tested on. Existing
+  `train/` `val/` `test/` folders are only honoured with
+  `--use-existing-splits`; the default re-splits everything from scratch.
+* Freezes the backbone for `--epochs-head` epochs, then unfreezes the last
+  `--unfreeze-blocks` blocks (default 2) and continues at `--lr-finetune`
+  (default 1e-4), early-stopping on validation macro-F1.
+* Adds `RandomMargin`: random grey/white padding around training images, which
+  removes the "bright border ⇒ Tuberculosis" shortcut measured above.
+* Writes `models/efficientnet_b0_best.pth` (same format the app loads, with the
+  old file backed up first), `models/training_history.json` (per-epoch metrics)
+  and `models/split_manifest.json` (which image went to which split, with hashes
+  so leakage can be proven later).
+* `--external-test <folder>` scores a genuinely independent set after training.
+
+Useful flags: `--weights none` (offline/CPU smoke runs), `--limit N` (a quick
+pass per class), `--sampler balanced`, `--class-weights none`.
+
+### Evaluate
+
+```bash
+python evaluate_model.py --data chest_xray_dataset/test
+python evaluate_model.py --data path/to/other/hospital --tag external
+```
+
+* Computes accuracy, macro/weighted F1, per-class precision/recall and the
+  confusion matrix from the checkpoint — no hard-coded arrays anywhere.
+* Draws the training curves from `training_history.json` (or from the history
+  embedded in the checkpoint) and says so explicitly when no history exists.
+* Runs the degenerate-input and white-margin probes and writes `robustness.png`.
+* Cross-checks the evaluated images against `split_manifest.json` and reports
+  exact/near duplicates of training images, so an optimistic number cannot pass
+  silently.
+* Writes `evaluation/evaluation_results.{txt,json}` plus
+  `training_curves.png`, `confusion_matrix.png`, `per_class_metrics.png`,
+  `robustness.png`.
+
+The old `evaluation_results.txt` in the repo root is now marked stale at the
+top; it is kept only for comparison.
+
+### Acceptance criteria for the new checkpoint
+
+Anyone can check the result without trusting a number:
+
+1. `evaluate_model.py` on the held-out split reports 0 leakage hits.
+2. `robustness.png` shows few white-margin flips (the old model flipped 11/14).
+3. `diagnose_model.py` gives **no disease** for blank/noise inputs.
+4. Pneumonia appears as a prediction at all — it was 0/14 on the old model.
+
+## 5. Files referenced
 
 | file | role |
 |---|---|
 | `diagnose_model.py` | the audit script used for every table above |
 | `models/efficientnet_b0_best.pth` | the checkpoint being audited (3-class head, frozen ImageNet backbone) |
-| `train_model.py` | training (1 epoch, frozen features) |
-| `evaluate_model.py` | evaluation (hard-coded history and charts) |
-| `evaluation_results.txt` | reported numbers, not reproducible from this repo |
+| `train_model.py` | leakage-safe fine-tuning (rewritten) |
+| `evaluate_model.py` | honest evaluation + robustness and leakage checks (rewritten) |
+| `evaluation_results.txt` | original hand-typed numbers, now marked stale |
 | `app.py` | inference and Grad-CAM at `predict_with_gradcam` |

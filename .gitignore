@@ -31,3 +31,9 @@ originaldataset/
 processed_images/
 duplicate_review/
 gradcam_results/
+
+# Training / evaluation artefacts
+evaluation/
+models/*.backup-*.pth
+models/training_history.json
+models/split_manifest.json

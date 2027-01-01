@@ -279,7 +279,8 @@ class HuggingFaceDomainGate:
     backend = "huggingface"
 
     def __init__(self, repo_id: str = REPO_ID, revision: str | None = None) -> None:
-        from huggingface_hub import hf_hub_download  # noqa: F401  (fail fast)
+        if importlib.util.find_spec("huggingface_hub") is None:
+            raise RuntimeError("huggingface_hub is not installed")
 
         self.repo_id = repo_id
         self.revision = revision or os.environ.get("PULMOAI_GATE_REVISION") or None
