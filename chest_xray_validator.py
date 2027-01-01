@@ -58,6 +58,13 @@ GATE_CACHE_DIR = Path(
 # "hf"    -> require the Hugging Face backend, no fallback
 GATE_BACKEND = os.environ.get("PULMOAI_GATE_BACKEND", "auto").strip().lower()
 
+# The Hub client retries for tens of seconds when the network is blocked, which
+# would look like a hang on the first upload. Probe quickly instead, and keep
+# the download timeouts modest when the probe does succeed.
+HUB_PROBE_TIMEOUT = float(os.environ.get("PULMOAI_GATE_PROBE_TIMEOUT", "4"))
+os.environ.setdefault("HF_HUB_ETAG_TIMEOUT", "10")
+os.environ.setdefault("HF_HUB_DOWNLOAD_TIMEOUT", "60")
+
 
 # --------------------------------------------------------------------------- #
 # Shared helpers
@@ -338,6 +345,25 @@ class HuggingFaceDomainGate:
 # --------------------------------------------------------------------------- #
 
 
+def _hub_reachable(repo_id: str = REPO_ID, timeout: float | None = None) -> bool:
+    """Cheap reachability probe so a blocked network cannot stall the app."""
+    import urllib.request
+
+    request = urllib.request.Request(
+        f"https://huggingface.co/api/models/{repo_id}",
+        headers={"User-Agent": "pulmoai-domain-gate"},
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=timeout or HUB_PROBE_TIMEOUT) as response:
+            return 200 <= int(response.status) < 400
+    except Exception:
+        return False
+
+
+def _gate_files_cached() -> bool:
+    return all((GATE_CACHE_DIR / name).is_file() for name in HF_FILES)
+
+
 def _hf_backend_error() -> str | None:
     """Return why the Hugging Face backend is unavailable, or ``None``."""
     if GATE_BACKEND == "local":
@@ -346,6 +372,11 @@ def _hf_backend_error() -> str | None:
         return (
             "huggingface_hub is not installed (pip install -r requirements.txt) "
             "so the Hugging Face backend is unavailable."
+        )
+    if not _gate_files_cached() and not _hub_reachable():
+        return (
+            "huggingface.co is unreachable from this host, so the Hugging Face "
+            "gate files cannot be downloaded."
         )
     return None
 

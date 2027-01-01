@@ -1,0 +1,30 @@
+# Keep the build context small and free of anything that must not ship.
+.git
+.gitignore
+.venv
+venv
+__pycache__
+*.pyc
+.pytest_cache
+
+# User data / datasets
+dataset/
+chest_xray_dataset/
+originaldataset/
+processed_images/
+duplicate_review/
+gradcam_results/
+evaluation/
+*.sqlite3
+
+# Legacy Keras checkpoints are not used by the app (the .pth is the model)
+models/*.keras
+models/*.backup-*.pth
+models/training_history.json
+models/split_manifest.json
+
+# Tooling and docs
+tests/
+*.md
+image-search/
+.arena/

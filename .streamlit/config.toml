@@ -1,2 +1,13 @@
 [server]
 maxUploadSize = 15
+headless = true
+
+[browser]
+gatherUsageStats = false
+
+# Left at Streamlit's secure defaults on purpose:
+#   enableCORS = true, enableXsrfProtection = true
+# Hugging Face Spaces embeds the app in an iframe and needs them relaxed; set
+# them there through environment variables instead of changing this file:
+#   STREAMLIT_SERVER_ENABLE_CORS=false
+#   STREAMLIT_SERVER_ENABLE_XSRF_PROTECTION=false

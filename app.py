@@ -19,6 +19,7 @@ from __future__ import annotations
 import hashlib
 import html
 import io
+import os
 import sqlite3
 from contextlib import closing
 from datetime import datetime
@@ -45,6 +46,34 @@ from reportlab.platypus import Image as RLImage
 from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
 from torchvision.models import efficientnet_b0
 
+st.set_page_config(
+    page_title="AI Chest X-ray Abnormality Detection",
+    page_icon="🫁",
+    layout="wide",
+    initial_sidebar_state="expanded",
+)
+
+
+def _apply_secret_overrides() -> None:
+    """Expose ``[pulmoai]`` secrets as PULMOAI_* environment variables.
+
+    Streamlit Community Cloud has no environment-variable UI, only secrets, so
+    the gate backend and the reliability thresholds have to be settable from
+    there. Hosts that use real environment variables are unaffected: existing
+    values always win (``setdefault``).
+    """
+    try:
+        table = dict(st.secrets.get("pulmoai", {}))
+    except Exception:  # no secrets file, or running outside a script context
+        return
+    for key, value in table.items():
+        os.environ.setdefault(f"PULMOAI_{str(key).upper()}", str(value))
+
+
+_apply_secret_overrides()
+
+# Imported after the secrets bridge so reliability.py and chest_xray_validator.py
+# pick up the thresholds/backend chosen in the deployment settings.
 from reliability import CONFIDENCE_FLOOR as RELIABILITY_CONFIDENCE_FLOOR
 from reliability import ENTROPY_CEILING as RELIABILITY_ENTROPY_CEILING
 from reliability import assess_reliability, reliability_note
@@ -60,13 +89,6 @@ except Exception:
 
     def describe_gate(_gate=None):
         return {"name": "none", "label": "No domain gate loaded", "backend": "none"}
-
-st.set_page_config(
-    page_title="AI Chest X-ray Abnormality Detection",
-    page_icon="🫁",
-    layout="wide",
-    initial_sidebar_state="expanded",
-)
 
 # ------------------------- CONFIGURATION -------------------------
 
