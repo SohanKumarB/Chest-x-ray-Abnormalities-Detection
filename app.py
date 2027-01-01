@@ -7,6 +7,7 @@ Single-file Streamlit app styled after the supplied navy clinical mockups.
 Expected alongside app.py:
     models/efficientnet_b0_best.pth   (required - your trained checkpoint)
     chest_xray_validator.py           (Stage 1 domain gate)
+    reliability.py                    (Stage 2 inconclusive-result guard)
 
 The domain gate tries the Hugging Face DenseNet121 pipeline first and falls back
 to its built-in offline radiograph screen, so Stage 1 is always active. Set
@@ -44,6 +45,10 @@ from reportlab.platypus import Image as RLImage
 from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
 from torchvision.models import efficientnet_b0
 
+from reliability import CONFIDENCE_FLOOR as RELIABILITY_CONFIDENCE_FLOOR
+from reliability import ENTROPY_CEILING as RELIABILITY_ENTROPY_CEILING
+from reliability import assess_reliability, reliability_note
+
 try:
     from chest_xray_validator import describe_gate, load_validator, validate_uploaded_image
 
@@ -72,6 +77,11 @@ EXPECTED_CLASSES = ["Normal", "Pneumonia", "Tuberculosis"]
 MAX_UPLOAD_BYTES = 15 * 1024 * 1024
 MAX_PIXELS = 40_000_000
 TARGET_LAYER_NAME = "features.8"
+
+# Stage 2 reliability guard: thresholds live in reliability.py so they stay
+# unit-testable and are reported verbatim in the UI and the reports.
+CONFIDENCE_FLOOR = RELIABILITY_CONFIDENCE_FLOOR
+ENTROPY_CEILING = RELIABILITY_ENTROPY_CEILING
 
 BILINEAR = getattr(getattr(Image, "Resampling", Image), "BILINEAR")
 
@@ -1132,6 +1142,7 @@ def make_text_report(result: dict) -> str:
         "Model: EfficientNet-B0",
         f"Predicted class: {result['prediction']}",
         f"Model confidence: {result['confidence']:.2f}%",
+        reliability_note(result),
         "",
         "CLASS PROBABILITIES",
     ]
@@ -1219,6 +1230,7 @@ def create_pdf_report(result: dict) -> bytes:
             styles["Heading2"],
         ),
         Paragraph(f"Model confidence: {result['confidence']:.2f}%", styles["BodyText"]),
+        Paragraph(xml_escape(reliability_note(result)), styles["BodyText"]),
         Spacer(1, 3 * mm),
         Paragraph("Class probabilities", styles["Heading3"]),
     ]
@@ -1707,6 +1719,7 @@ elif page == "X-ray Analysis":
                                     }
                                     prediction = class_names[predicted_index]
                                     confidence = probabilities[prediction] * 100.0
+                                    reliability = assess_reliability(probabilities)
                                     base, heatmap, overlay = make_gradcam_images(rgb_image, cam)
 
                                     result = {
@@ -1714,6 +1727,7 @@ elif page == "X-ray Analysis":
                                         "prediction": prediction,
                                         "confidence": confidence,
                                         "probabilities": probabilities,
+                                        "reliability": reliability,
                                         "metadata": metadata,
                                         "base": base,
                                         "heatmap": heatmap,
@@ -1735,8 +1749,17 @@ elif page == "X-ray Analysis":
                                         "Timestamp": result["time"],
                                         "File": uploaded_file.name,
                                         "OOD Status": "Valid chest X-ray",
-                                        "Prediction": prediction,
+                                        "Prediction": (
+                                            prediction
+                                            if not reliability["inconclusive"]
+                                            else f"{prediction} (inconclusive)"
+                                        ),
                                         "Confidence": f"{confidence:.2f}%",
+                                        "Reliability": (
+                                            "Passed"
+                                            if not reliability["inconclusive"]
+                                            else "Inconclusive"
+                                        ),
                                         "Images": {
                                             "base": to_u8(base),
                                             "heatmap": to_u8(heatmap),
@@ -1760,13 +1783,38 @@ elif page == "X-ray Analysis":
 
                         result = st.session_state.result
                         if result is not None and result.get("upload_id") == upload_id:
+                            result_reliability = result.get("reliability") or {}
+                            if result_reliability.get("inconclusive"):
+                                kicker = "PREDICTION • INCONCLUSIVE"
+                                badge_html = badge(
+                                    f"Best guess: {result['prediction']}", "warning"
+                                )
+                            else:
+                                kicker = "PREDICTION"
+                                badge_html = badge(
+                                    result["prediction"],
+                                    "warning" if result["prediction"] != "Normal" else "success",
+                                )
                             header = (
                                 '<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:14px">'
-                                "<p class=\"cx-kicker\" style=\"margin:0\">PREDICTION</p>"
-                                f"{badge(result['prediction'], 'warning' if result['prediction'] != 'Normal' else 'success')}"
+                                f'<p class="cx-kicker" style="margin:0">{html.escape(kicker)}</p>'
+                                f"{badge_html}"
                                 "</div>"
                             )
                             st.markdown(header, unsafe_allow_html=True)
+
+                            if result_reliability.get("inconclusive"):
+                                st.warning(
+                                    "Inconclusive result. "
+                                    + " ".join(reason.capitalize() + "." for reason in result_reliability.get("reasons", []))
+                                    + " The best guess is shown for transparency only and must not be "
+                                    "read as a finding."
+                                )
+                            st.caption(
+                                "Softmax scores are not calibrated probabilities of disease "
+                                f"(reliability floor {CONFIDENCE_FLOOR * 100:.0f}%, "
+                                f"entropy ceiling {ENTROPY_CEILING:.2f})."
+                            )
                             probability_bars(result["probabilities"], result["prediction"])
                         else:
                             st.markdown(
@@ -1885,7 +1933,26 @@ elif page == "X-ray Analysis":
 
             if matched:
                 st.markdown("---")
-                disease = DISEASE_INFO.get(normalise_class_name(current["prediction"]))
+                current_reliability = current.get("reliability") or {}
+                disease = (
+                    None
+                    if current_reliability.get("inconclusive")
+                    else DISEASE_INFO.get(normalise_class_name(current["prediction"]))
+                )
+                if current_reliability.get("inconclusive"):
+                    st.markdown("#### Inconclusive result")
+                    st.write(
+                        "The classifier could not separate the three categories for this "
+                        f"image confidently. {current['prediction']} was its best guess at "
+                        f"{current['confidence']:.1f}%, which is below the reliability "
+                        "floor, so category-specific guidance is withheld rather than "
+                        "shown for a label the model cannot support."
+                    )
+                    st.info(
+                        "Re-run the analysis on a cropped radiograph, or have the image "
+                        "reviewed by a radiologist. Retraining the model (see "
+                        "MODEL_DIAGNOSIS.md) is what raises this ceiling."
+                    )
                 if disease is not None:
                     st.markdown("#### " + disease["title"])
                     st.write(disease["overview"])

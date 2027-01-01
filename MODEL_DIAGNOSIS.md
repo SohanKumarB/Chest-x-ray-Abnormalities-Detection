@@ -165,10 +165,13 @@ background/exposure, not texture.
    * Report per-class recall/precision and the confusion matrix on the
      *external* set, plus the blank/noise and white-margin probes.
 
-4. **Add a guard in the app.** If the gate accepts an image but the classifier's
-   top probability is low (or entropy is high), show "inconclusive — needs a
-   radiologist" instead of a class label. Do not present a percentage that is
-   not calibrated.
+4. **Add a guard in the app.** *Implemented* — see `reliability.py`. If the
+   classifier's top probability is below `PULMOAI_CONFIDENCE_FLOOR` (default
+   0.60) or its normalised entropy is above `PULMOAI_ENTROPY_CEILING` (default
+   0.85), the UI shows "PREDICTION • INCONCLUSIVE / best guess", withholds the
+   category guidance, and the TXT/PDF reports carry a "RELIABILITY CHECK
+   FAILED" line. Thresholds are echoed in the UI so the reader sees what was
+   applied.
 
 ---
 
@@ -223,6 +226,21 @@ python evaluate_model.py --data path/to/other/hospital --tag external
 
 The old `evaluation_results.txt` in the repo root is now marked stale at the
 top; it is kept only for comparison.
+
+### Reliability guard (Stage 2)
+
+`reliability.py` holds the only decision about showing a class as a result:
+
+| condition | outcome |
+|---|---|
+| top probability >= 0.60 and normalised entropy <= 0.85 | result shown normally, with a note that softmax scores are uncalibrated |
+| top probability < 0.60 | "inconclusive", best guess labelled as such |
+| normalised entropy > 0.85 | "inconclusive", distribution reported as flat |
+
+Both limits are environment overridable (`PULMOAI_CONFIDENCE_FLOOR`,
+`PULMOAI_ENTROPY_CEILING`) and are printed under the probability bars. The guard
+is a presentation safeguard, not a substitute for retraining: the old checkpoint
+was 91% confident on a blank image, which no threshold can fix.
 
 ### Acceptance criteria for the new checkpoint
 
