@@ -1,0 +1,15 @@
+# Render blueprint (https://render.com/docs/blueprint-spec).
+# Point Render at this repository, or run `render blueprint launch`.
+services:
+  - type: web
+    name: cxr-abnormality-detection
+    runtime: docker
+    plan: starter
+    dockerfilePath: ./Dockerfile
+    healthCheckPath: /_stcore/health
+    autoDeploy: true
+    envVars:
+      - key: PORT
+        value: 8501
+      - key: STREAMLIT_SERVER_MAX_UPLOAD_SIZE
+        value: 15

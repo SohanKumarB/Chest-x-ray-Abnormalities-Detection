@@ -1,23 +1,31 @@
-streamlit
-torch
-torchvision
-numpy
-pandas
-Pillow
-matplotlib
-opencv-python-headless
-scikit-learn
-reportlab
+# Production requirements for the Streamlit app.
+#
+# This is what streamlit.io/cloud and the Dockerfile install. Anything that is
+# only needed for the offline scripts (gradcam.py and friends) or for the test
+# suite lives in requirements-dev.txt instead.
+#
+# PyTorch is pulled from the CPU wheel index: the app only ever infers on CPU,
+# and the default PyPI wheel drags in ~2 GB of CUDA libraries that a free-tier
+# container cannot use. Delete the first line if you deploy on a GPU host.
+
+--extra-index-url https://download.pytorch.org/whl/cpu
+
+streamlit>=1.36
+torch>=2.1
+torchvision>=0.16
+numpy>=1.26
+pandas>=2.0
+Pillow>=10.0
+matplotlib>=3.8
+scikit-learn>=1.3
+reportlab>=4.0
 
 # Stage 1 domain gate - optional Hugging Face backend
 # (FarhanKO/lung-disease-prediction: inference.py + DenseNet121_FT + IsolationForest gate).
-# When these are missing or the Hub cannot be reached, the app automatically falls
-# back to the built-in offline radiograph screen, so the gate always stays active.
-# The model card asks for scikit-learn 1.8.x, because lung_ood_detector.joblib is a
-# pickle produced with that version.
+# When these are missing, or the Hub cannot be reached, the app automatically
+# falls back to the built-in offline radiograph screen, so Stage 1 always works.
+# The model card asks for scikit-learn 1.8.x because lung_ood_detector.joblib is a
+# pickle produced with that version; a mismatch simply falls back to the local gate.
 huggingface_hub>=0.23
-keras>=3.0
 joblib>=1.3
-
-# Tests
-pytest
+keras>=3.0

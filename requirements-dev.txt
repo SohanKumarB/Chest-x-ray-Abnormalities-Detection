@@ -1,0 +1,11 @@
+# Development / offline-script requirements.
+#
+#   pip install -r requirements.txt -r requirements-dev.txt
+#
+# Not needed to run app.py: none of these are imported by the Streamlit app.
+# opencv is only used by the legacy gradcam.py, and pytest only by tests/.
+
+-r requirements.txt
+
+pytest>=8.0
+opencv-python-headless>=4.8
