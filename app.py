@@ -6,7 +6,12 @@ Single-file Streamlit app styled after the supplied navy clinical mockups.
 
 Expected alongside app.py:
     models/efficientnet_b0_best.pth   (required - your trained checkpoint)
-    chest_xray_validator.py           (optional - enables the domain gate)
+    chest_xray_validator.py           (Stage 1 domain gate)
+    reliability.py                    (Stage 2 inconclusive-result guard)
+
+The domain gate tries the Hugging Face DenseNet121 pipeline first and falls back
+to its built-in offline radiograph screen, so Stage 1 is always active. Set
+PULMOAI_GATE_BACKEND=local|hf|auto to control that choice.
 """
 
 from __future__ import annotations
@@ -40,14 +45,21 @@ from reportlab.platypus import Image as RLImage
 from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
 from torchvision.models import efficientnet_b0
 
+from reliability import CONFIDENCE_FLOOR as RELIABILITY_CONFIDENCE_FLOOR
+from reliability import ENTROPY_CEILING as RELIABILITY_ENTROPY_CEILING
+from reliability import assess_reliability, reliability_note
+
 try:
-    from chest_xray_validator import load_hf_validator, validate_uploaded_image
+    from chest_xray_validator import describe_gate, load_validator, validate_uploaded_image
 
     VALIDATOR_IMPORTED = True
 except Exception:
     VALIDATOR_IMPORTED = False
-    load_hf_validator = None
+    load_validator = None
     validate_uploaded_image = None
+
+    def describe_gate(_gate=None):
+        return {"name": "none", "label": "No domain gate loaded", "backend": "none"}
 
 st.set_page_config(
     page_title="AI Chest X-ray Abnormality Detection",
@@ -65,6 +77,11 @@ EXPECTED_CLASSES = ["Normal", "Pneumonia", "Tuberculosis"]
 MAX_UPLOAD_BYTES = 15 * 1024 * 1024
 MAX_PIXELS = 40_000_000
 TARGET_LAYER_NAME = "features.8"
+
+# Stage 2 reliability guard: thresholds live in reliability.py so they stay
+# unit-testable and are reported verbatim in the UI and the reports.
+CONFIDENCE_FLOOR = RELIABILITY_CONFIDENCE_FLOOR
+ENTROPY_CEILING = RELIABILITY_ENTROPY_CEILING
 
 BILINEAR = getattr(getattr(Image, "Resampling", Image), "BILINEAR")
 
@@ -1005,11 +1022,14 @@ def get_model():
     return load_checkpoint()
 
 
-@st.cache_resource(show_spinner="Loading chest X-ray domain validator...")
-def get_hf_validator():
-    if not VALIDATOR_IMPORTED or load_hf_validator is None:
+@st.cache_resource(show_spinner="Loading chest X-ray domain gate...")
+def get_domain_gate():
+    if not VALIDATOR_IMPORTED or load_validator is None:
         return None
-    return load_hf_validator()
+    try:
+        return load_validator()
+    except Exception:
+        return None
 
 
 def preprocess_image(image: Image.Image):
@@ -1122,6 +1142,7 @@ def make_text_report(result: dict) -> str:
         "Model: EfficientNet-B0",
         f"Predicted class: {result['prediction']}",
         f"Model confidence: {result['confidence']:.2f}%",
+        reliability_note(result),
         "",
         "CLASS PROBABILITIES",
     ]
@@ -1209,6 +1230,7 @@ def create_pdf_report(result: dict) -> bytes:
             styles["Heading2"],
         ),
         Paragraph(f"Model confidence: {result['confidence']:.2f}%", styles["BodyText"]),
+        Paragraph(xml_escape(reliability_note(result)), styles["BodyText"]),
         Spacer(1, 3 * mm),
         Paragraph("Class probabilities", styles["Heading3"]),
     ]
@@ -1566,45 +1588,54 @@ elif page == "X-ray Analysis":
                 if upload_id in gate_cache:
                     gate_status, gate_detail = gate_cache[upload_id]
                 else:
-                    validator = None
-                    if VALIDATOR_IMPORTED:
-                        try:
-                            validator = get_hf_validator()
-                        except Exception:
-                            validator = None
+                    validator = get_domain_gate() if VALIDATOR_IMPORTED else None
 
                     if validator is None:
                         gate_status = "skipped"
-                        gate_detail = (
-                            "chest_xray_validator.py was not found."
-                            if not VALIDATOR_IMPORTED
-                            else "The validator model could not be loaded."
-                        )
+                        if not VALIDATOR_IMPORTED:
+                            gate_detail = "chest_xray_validator.py could not be imported."
+                        else:
+                            gate_detail = (
+                                "No domain gate could be loaded. "
+                                + str(getattr(load_validator, "last_error", "") or "")
+                            ).strip()
                     else:
+                        gate_label = describe_gate(validator)["label"]
                         try:
-                            passed, hf_result = validate_uploaded_image(
+                            passed, gate_result = validate_uploaded_image(
                                 validator, uploaded_bytes, uploaded_file.name
                             )
+                            reason = ""
+                            if isinstance(gate_result, dict):
+                                reason = str(gate_result.get("reason") or "")
+
                             if passed is True:
                                 gate_status = "passed"
                                 gate_detail = (
-                                    "In-distribution thoracic radiograph confirmed by the "
-                                    "Hugging Face gate."
+                                    f"In-domain thoracic radiograph confirmed by the "
+                                    f"{gate_label}."
                                 )
-                                if isinstance(hf_result, dict) and hf_result.get("status") == "review":
-                                    gate_detail += " The auxiliary classifier had low own-confidence."
+                                if isinstance(gate_result, dict) and gate_result.get("status") == "review":
+                                    gate_detail += (
+                                        " Flagged for review: " + (reason or "low own-confidence.")
+                                    )
                             elif passed is False:
                                 gate_status = "rejected"
-                                gate_detail = (
-                                    "The domain gate rejected this image as outside the chest "
-                                    "X-ray domain."
+                                gate_detail = f"Rejected by the {gate_label}. " + (
+                                    reason or "The image is outside the chest X-ray domain."
                                 )
                             else:
                                 gate_status = "unavailable"
-                                gate_detail = "The domain gate returned no decision."
-                        except Exception:
+                                gate_detail = (
+                                    f"The {gate_label} returned no decision. "
+                                    + (reason or "")
+                                ).strip()
+                        except Exception as error:
                             gate_status = "unavailable"
-                            gate_detail = "The domain gate raised an error for this image."
+                            gate_detail = (
+                                f"The {gate_label} raised an error for this image: "
+                                f"{type(error).__name__}: {error}"
+                            )
 
                     gate_cache[upload_id] = (gate_status, gate_detail)
 
@@ -1688,6 +1719,7 @@ elif page == "X-ray Analysis":
                                     }
                                     prediction = class_names[predicted_index]
                                     confidence = probabilities[prediction] * 100.0
+                                    reliability = assess_reliability(probabilities)
                                     base, heatmap, overlay = make_gradcam_images(rgb_image, cam)
 
                                     result = {
@@ -1695,6 +1727,7 @@ elif page == "X-ray Analysis":
                                         "prediction": prediction,
                                         "confidence": confidence,
                                         "probabilities": probabilities,
+                                        "reliability": reliability,
                                         "metadata": metadata,
                                         "base": base,
                                         "heatmap": heatmap,
@@ -1716,8 +1749,17 @@ elif page == "X-ray Analysis":
                                         "Timestamp": result["time"],
                                         "File": uploaded_file.name,
                                         "OOD Status": "Valid chest X-ray",
-                                        "Prediction": prediction,
+                                        "Prediction": (
+                                            prediction
+                                            if not reliability["inconclusive"]
+                                            else f"{prediction} (inconclusive)"
+                                        ),
                                         "Confidence": f"{confidence:.2f}%",
+                                        "Reliability": (
+                                            "Passed"
+                                            if not reliability["inconclusive"]
+                                            else "Inconclusive"
+                                        ),
                                         "Images": {
                                             "base": to_u8(base),
                                             "heatmap": to_u8(heatmap),
@@ -1741,13 +1783,38 @@ elif page == "X-ray Analysis":
 
                         result = st.session_state.result
                         if result is not None and result.get("upload_id") == upload_id:
+                            result_reliability = result.get("reliability") or {}
+                            if result_reliability.get("inconclusive"):
+                                kicker = "PREDICTION • INCONCLUSIVE"
+                                badge_html = badge(
+                                    f"Best guess: {result['prediction']}", "warning"
+                                )
+                            else:
+                                kicker = "PREDICTION"
+                                badge_html = badge(
+                                    result["prediction"],
+                                    "warning" if result["prediction"] != "Normal" else "success",
+                                )
                             header = (
                                 '<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:14px">'
-                                "<p class=\"cx-kicker\" style=\"margin:0\">PREDICTION</p>"
-                                f"{badge(result['prediction'], 'warning' if result['prediction'] != 'Normal' else 'success')}"
+                                f'<p class="cx-kicker" style="margin:0">{html.escape(kicker)}</p>'
+                                f"{badge_html}"
                                 "</div>"
                             )
                             st.markdown(header, unsafe_allow_html=True)
+
+                            if result_reliability.get("inconclusive"):
+                                st.warning(
+                                    "Inconclusive result. "
+                                    + " ".join(reason.capitalize() + "." for reason in result_reliability.get("reasons", []))
+                                    + " The best guess is shown for transparency only and must not be "
+                                    "read as a finding."
+                                )
+                            st.caption(
+                                "Softmax scores are not calibrated probabilities of disease "
+                                f"(reliability floor {CONFIDENCE_FLOOR * 100:.0f}%, "
+                                f"entropy ceiling {ENTROPY_CEILING:.2f})."
+                            )
                             probability_bars(result["probabilities"], result["prediction"])
                         else:
                             st.markdown(
@@ -1866,7 +1933,26 @@ elif page == "X-ray Analysis":
 
             if matched:
                 st.markdown("---")
-                disease = DISEASE_INFO.get(normalise_class_name(current["prediction"]))
+                current_reliability = current.get("reliability") or {}
+                disease = (
+                    None
+                    if current_reliability.get("inconclusive")
+                    else DISEASE_INFO.get(normalise_class_name(current["prediction"]))
+                )
+                if current_reliability.get("inconclusive"):
+                    st.markdown("#### Inconclusive result")
+                    st.write(
+                        "The classifier could not separate the three categories for this "
+                        f"image confidently. {current['prediction']} was its best guess at "
+                        f"{current['confidence']:.1f}%, which is below the reliability "
+                        "floor, so category-specific guidance is withheld rather than "
+                        "shown for a label the model cannot support."
+                    )
+                    st.info(
+                        "Re-run the analysis on a cropped radiograph, or have the image "
+                        "reviewed by a radiologist. Retraining the model (see "
+                        "MODEL_DIAGNOSIS.md) is what raises this ceiling."
+                    )
                 if disease is not None:
                     st.markdown("#### " + disease["title"])
                     st.write(disease["overview"])
@@ -2102,10 +2188,12 @@ elif page == "Model Information":
             "STAGE 1 • QUALITY GATE",
             "Chest X-ray Domain Gate",
             "verified_user",
-            "Optional Hugging Face gate that screens uploaded images for the chest X-ray domain before classification.",
+            "Screens uploaded images for the chest X-ray domain before classification: the "
+            "Hugging Face DenseNet121 OOD gate when reachable, otherwise the built-in "
+            "radiograph screen.",
             [
                 ("Module status", "Available" if VALIDATOR_IMPORTED else "Not installed", "#26C289" if VALIDATOR_IMPORTED else "#FF5449"),
-                ("Behaviour", "Screens upload", "#F8FAFC"),
+                ("Active backend", describe_gate(get_domain_gate())["label"] if VALIDATOR_IMPORTED else "—", "#F8FAFC"),
             ],
         )
     with row2:
@@ -2184,7 +2272,26 @@ elif page == "About Project":
             '<p class="cx-title-sm" style="margin-bottom:8px">Automated chest X-ray quality detection '
             "and lung abnormality localization</p>"
             '<p class="cx-sub">Classifies chest radiographs into Normal, Pneumonia and Tuberculosis '
-            "using EfficientNet-B0, with Grad-CAM visual explanations and an optional domain gate.</p>",
+            "using EfficientNet-B0, with Grad-CAM visual explanations and a Stage 1 domain gate "
+            "that screens out images which are not chest X-rays.</p>",
+            unsafe_allow_html=True,
+        )
+
+    _gate_info = describe_gate(get_domain_gate()) if VALIDATOR_IMPORTED else {
+        "label": "No domain gate loaded",
+        "backend": "none",
+    }
+    _gate_note = (
+        "Hugging Face DenseNet121 pipeline with an Isolation-Forest OOD gate."
+        if _gate_info["backend"] == "huggingface"
+        else "Offline radiograph screen built into this app. Install huggingface_hub "
+        "and reach the Hugging Face Hub to switch to the published DenseNet121 gate."
+    )
+    with st.container(border=True):
+        st.markdown(
+            '<p class="cx-kicker">STAGE 1 • DOMAIN GATE</p>'
+            f'<p class="cx-title-sm" style="margin-bottom:8px">{html.escape(_gate_info["label"])}</p>'
+            f'<p class="cx-sub">{html.escape(_gate_note)}</p>',
             unsafe_allow_html=True,
         )
 

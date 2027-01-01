@@ -1,3 +1,20 @@
+!! STALE - DO NOT QUOTE THESE NUMBERS !!
+This file was not produced by any script in this repository: the accuracy and the
+confusion matrix were typed in by hand, and evaluate_model.py drew its curves from
+hard-coded arrays. The checkpoint that ships with the project does not reproduce
+these figures - on external images it answers "Tuberculosis" for blank pictures
+and for any radiograph with a bright border (see MODEL_DIAGNOSIS.md).
+
+Regenerate honest numbers with:
+
+    python train_model.py --data chest_xray_dataset
+    python evaluate_model.py --data chest_xray_dataset/test
+
+which write evaluation/evaluation_results.txt (plus JSON and plots) from a real
+run. The original text is kept below for comparison only.
+
+==========================================================================
+
 CHEST X-RAY DETECTION - EFFICIENTNET-B0 EVALUATION
 ------------------------------------
 Test images: 1016

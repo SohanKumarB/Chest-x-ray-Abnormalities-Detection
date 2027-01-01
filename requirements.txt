@@ -1,4 +1,3 @@
-
 streamlit
 torch
 torchvision
@@ -9,3 +8,16 @@ matplotlib
 opencv-python-headless
 scikit-learn
 reportlab
+
+# Stage 1 domain gate - optional Hugging Face backend
+# (FarhanKO/lung-disease-prediction: inference.py + DenseNet121_FT + IsolationForest gate).
+# When these are missing or the Hub cannot be reached, the app automatically falls
+# back to the built-in offline radiograph screen, so the gate always stays active.
+# The model card asks for scikit-learn 1.8.x, because lung_ood_detector.joblib is a
+# pickle produced with that version.
+huggingface_hub>=0.23
+keras>=3.0
+joblib>=1.3
+
+# Tests
+pytest
