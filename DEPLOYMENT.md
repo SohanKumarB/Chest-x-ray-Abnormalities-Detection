@@ -10,16 +10,17 @@ GPU requirement. Everything it needs is in the repository:
 | CPU at inference | ~1 core | one image ≈ 0.1–0.5 s including Grad-CAM |
 | RAM at runtime | ~600 MB–1 GB | EfficientNet-B0 + Streamlit + matplotlib |
 
-**The chosen target is Option A (Streamlit Community Cloud, public app,
-ephemeral history).** The other options are kept for reference and for moving
-later.
+**The chosen target is Option A (Streamlit Community Cloud, public app, optional
+local accounts, ephemeral history).** The other options are kept for reference and
+for moving later.
 
 ---
 
 ## Option A — Streamlit Community Cloud  ✅ *chosen setup*
 
-Public app, no login, ephemeral history. Community Cloud builds straight from
-GitHub: every push to the deployed branch redeploys, and a change to
+Public app, **no login required** (accounts are optional — they only decide
+whether your scan history persists), ephemeral history. Community Cloud builds
+straight from GitHub: every push to the deployed branch redeploys, and a change to
 `requirements.txt` triggers a dependency reinstall.
 
 ### Deploy
@@ -52,8 +53,8 @@ No secrets are required. The optional ones are in *Configure the app* below.
 |---|---|
 | 0.078–2 CPU cores, **690 MB–2.7 GB RAM**, 50 GB storage | EfficientNet-B0 + Streamlit idles around 600 MB–1 GB, so it fits, but not with several sessions loading images at once |
 | Sleeps after **12 h with no traffic**; a visitor must click *"Yes, get this app back up!"* | First visitor after a quiet night waits ~30 s. There is no setting to disable it |
-| **Ephemeral filesystem** | `pulmoai_history.sqlite3` resets on every reboot/redeploy (accepted); the Hugging Face gate cache is also lost, so it re-downloads ~40 MB on the first upload after a reboot |
-| Runs in **US** only, public URL, no auth | Anyone with the link can upload images — the reliability guard and disclaimers are what protect the demo |
+| **Ephemeral filesystem** | `pulmoai_history.sqlite3` holds both the accounts and the owner-scoped scan history, and it resets on every reboot/redeploy (accepted). A reset **signs everyone out** and empties stored history; guests are unaffected because they never persist anything. The Hugging Face gate cache is also lost, so it re-downloads ~40 MB on the first upload after a reboot |
+| Runs in **US** only, public URL, no forced auth | Anyone with the link can upload images — the reliability guard and disclaimers are what protect the demo. Optional local accounts isolate scan history per visitor; they do not restrict access |
 | `enableXsrfProtection` is forced on by the platform | Matches this repo's `.streamlit/config.toml`; nothing to change |
 | No environment-variable UI, only **Secrets** | Use the `[pulmoai]` secrets table below |
 
@@ -89,6 +90,7 @@ Changing secrets requires a **Reboot** from *Manage app* to take effect.
 | First upload hangs 20–60 s | The Hugging Face gate is downloading its files. Expected once per reboot |
 | Gate card says *"Offline radiograph screen"* on Cloud | The Hub was unreachable at that moment, or `gate_backend = "local"` is in secrets |
 | History disappears | Expected: the filesystem is ephemeral (see the table above) |
+| Everyone is signed out after a reboot | Same cause: the `users` table lives in that ephemeral SQLite file. Accounts are demo-grade, so this is by design |
 
 ## Option B — Hugging Face Spaces (Docker SDK, free)
 
@@ -202,23 +204,41 @@ DenseNet121"*, the host cannot reach `huggingface.co` (or `huggingface_hub` is
 not installed). That is not a failure — the built-in screen keeps Stage 1
 working, and you can force either backend with `PULMOAI_GATE_BACKEND=local|hf`.
 
-## Persistence
+## Persistence and accounts
 
-Scan history and generated reports are written to
-`pulmoai_history.sqlite3` next to `app.py`. On Streamlit Cloud, Render, Hugging
-Face Spaces and most container platforms **that path is ephemeral**: history
-disappears on redeploy/restart. Options:
+`pulmoai_history.sqlite3` next to `app.py` (override with `PULMOAI_HISTORY_DB`)
+holds two things:
 
-* mount a volume at `/app` (keep the checkpoint outside it) and point the app at
-  a persistent path, or
-* accept the reset (the per-session history still works), or
-* swap the SQLite calls for a hosted Postgres if history matters.
+* `users` — one row per optional account (username, PBKDF2-SHA256 hash, salt);
+* `analyses` — saved scans and PDF reports, each tagged with the owning
+  `user_key` (`local:<username>` or `oidc:<email>`). Reads, deletes and clears all
+  filter on that key, so accounts cannot see each other's scans. Rows without an
+  owner are invisible to every viewer.
+
+On Streamlit Cloud, Render, Hugging Face Spaces and most container platforms
+**that path is ephemeral**: on redeploy/restart the history is lost *and every
+account is signed out* (they would have to sign up again). Visitors who never
+signed in are unaffected — their history only ever lived in the browser session.
+Options:
+
+* accept the reset (the public demo path, and what this deployment does), or
+* mount a volume at `/app` (keep the checkpoint outside it) and point
+  `PULMOAI_HISTORY_DB` at a persistent path, or
+* swap the storage layer in `accounts.py` for a hosted Postgres if durable
+  accounts matter.
+
+Do not put a real password database behind a public demo URL: local accounts are
+there to keep scan history private between visitors, not to protect a service.
+For a real deployment use Streamlit's OIDC login (`st.login`) or an external
+identity provider in front of the app.
 
 ## Hardening before exposing this publicly
 
-1. **Add authentication** if the URL is not meant to be public — Streamlit offers
-   `st.login` (OIDC) or a simple password gate in `.streamlit/secrets.toml`.
-   Do not put credentials in the repository.
+1. **Decide who may use the URL.** The app is public by design; its local
+   accounts only scope history. If the URL is not meant to be public, add
+   Streamlit `st.login` (OIDC) — already supported through the sidebar — or a
+   password gate in `.streamlit/secrets.toml`. Do not put credentials in the
+   repository.
 2. **Keep the disclaimers** — they are wired into the UI, the PDF and the TXT
    exports; do not strip them when rebranding.
 3. **Retrain before quoting any accuracy** — see

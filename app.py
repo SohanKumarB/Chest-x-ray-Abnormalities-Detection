@@ -21,7 +21,6 @@ import html
 import io
 import os
 import sqlite3
-from contextlib import closing
 from datetime import datetime
 from io import BytesIO
 from pathlib import Path
@@ -74,6 +73,8 @@ _apply_secret_overrides()
 
 # Imported after the secrets bridge so reliability.py and chest_xray_validator.py
 # pick up the thresholds/backend chosen in the deployment settings.
+import accounts
+
 from reliability import CONFIDENCE_FLOOR as RELIABILITY_CONFIDENCE_FLOOR
 from reliability import ENTROPY_CEILING as RELIABILITY_ENTROPY_CEILING
 from reliability import assess_reliability, reliability_note
@@ -757,79 +758,80 @@ def model_available() -> bool:
     return MODEL_FILE.is_file()
 
 
-HISTORY_DB = APP_DIR / "pulmoai_history.sqlite3"
+HISTORY_DB = Path(os.environ.get("PULMOAI_HISTORY_DB", APP_DIR / "pulmoai_history.sqlite3"))
+
+try:
+    accounts.init_db(HISTORY_DB)
+    HISTORY_DB_ERROR = None
+except sqlite3.Error as error:  # unreachable disk, read-only mount, ...
+    HISTORY_DB_ERROR = str(error)
 
 
-def _connect_history_db():
-    connection = sqlite3.connect(HISTORY_DB, timeout=10)
-    connection.execute(
-        """CREATE TABLE IF NOT EXISTS analyses (
-            scan_id TEXT PRIMARY KEY,
-            timestamp TEXT NOT NULL,
-            file_name TEXT NOT NULL,
-            ood_status TEXT NOT NULL,
-            prediction TEXT NOT NULL,
-            confidence TEXT NOT NULL,
-            report_pdf BLOB
-        )"""
-    )
-    return connection
+def current_identity() -> dict:
+    """Who is using this browser session.
+
+    Signed-in users get a storage key of their own; anonymous visitors get
+    ``key=None`` and are never written to the database, so their history lives
+    only in Streamlit's per-session state and vanishes on refresh.
+    """
+    try:
+        user = st.user
+        if getattr(user, "is_logged_in", False):
+            email = getattr(user, "email", None) or getattr(user, "name", None)
+            if email:
+                return {"key": f"oidc:{email}", "label": str(email), "kind": "oidc"}
+    except Exception:
+        pass
+
+    local = st.session_state.get("local_user")
+    if local:
+        return {"key": f"local:{local}", "label": str(local), "kind": "local"}
+
+    return {"key": None, "label": "Guest", "kind": "anonymous"}
 
 
-def load_persisted_history():
-    with closing(_connect_history_db()) as connection, connection:
-        rows = connection.execute(
-            "SELECT scan_id, timestamp, file_name, ood_status, prediction, confidence "
-            "FROM analyses ORDER BY timestamp, scan_id"
-        ).fetchall()
-    return [
-        {
-            "Scan ID": row[0], "Timestamp": row[1], "File": row[2],
-            "OOD Status": row[3], "Prediction": row[4], "Confidence": row[5],
-            "Images": None,
-        }
-        for row in rows
-    ]
+def load_persisted_history(user_key):
+    return accounts.load_scans(HISTORY_DB, user_key)
 
 
-def save_persisted_record(row, report_pdf=None):
-    with closing(_connect_history_db()) as connection, connection:
-        connection.execute(
-            """INSERT INTO analyses
-               (scan_id, timestamp, file_name, ood_status, prediction, confidence, report_pdf)
-               VALUES (?, ?, ?, ?, ?, ?, ?)
-               ON CONFLICT(scan_id) DO UPDATE SET
-                 timestamp=excluded.timestamp, file_name=excluded.file_name,
-                 ood_status=excluded.ood_status, prediction=excluded.prediction,
-                 confidence=excluded.confidence,
-                 report_pdf=COALESCE(excluded.report_pdf, analyses.report_pdf)""",
-            (
-                row.get("Scan ID", ""), row.get("Timestamp", ""), row.get("File", ""),
-                row.get("OOD Status", ""), row.get("Prediction", "—"),
-                row.get("Confidence", "—"), sqlite3.Binary(report_pdf) if report_pdf else None,
-            ),
-        )
+def save_persisted_record(user_key, row, report_pdf=None):
+    if not user_key:
+        return False
+    accounts.save_scan(HISTORY_DB, user_key, row, report_pdf)
+    return True
 
 
-def load_persisted_reports():
-    with closing(_connect_history_db()) as connection, connection:
-        return connection.execute(
-            "SELECT scan_id, timestamp, file_name, prediction, confidence, report_pdf "
-            "FROM analyses WHERE report_pdf IS NOT NULL ORDER BY timestamp DESC, scan_id DESC"
-        ).fetchall()
+def load_persisted_reports(user_key):
+    return accounts.load_reports(HISTORY_DB, user_key)
 
 
-def clear_persisted_history():
-    with closing(_connect_history_db()) as connection, connection:
-        connection.execute("DELETE FROM analyses")
+def clear_persisted_history(user_key):
+    if not user_key:
+        return 0
+    return accounts.clear_scans(HISTORY_DB, user_key)
 
+
+IDENTITY = current_identity()
+
+# Reload whenever the viewer changes: signing in swaps the guest history for the
+# account's saved scans, signing out drops back to an empty guest session.
+_UNSET = object()
+if st.session_state.get("history_owner", _UNSET) != IDENTITY["key"]:
+    st.session_state.history_owner = IDENTITY["key"]
+    if IDENTITY["key"] and HISTORY_DB_ERROR is None:
+        try:
+            st.session_state.history = load_persisted_history(IDENTITY["key"])
+        except sqlite3.Error as error:
+            st.session_state.history = []
+            st.error(f"Analysis history could not be loaded: {error}")
+    else:
+        st.session_state.history = []
+    # results/overlays belong to the previous viewer
+    st.session_state.result = None
+    st.session_state.last_upload_id = None
 
 if st.session_state.history is None:
-    try:
-        st.session_state.history = load_persisted_history()
-    except sqlite3.Error as error:
-        st.session_state.history = []
-        st.error(f"Analysis history could not be loaded from local storage: {error}")
+    st.session_state.history = []
 
 
 def badge(text: str, kind: str = "success") -> str:
@@ -1367,6 +1369,80 @@ with st.sidebar:
         unsafe_allow_html=True,
     )
 
+    # ---------------- account / guest panel ----------------
+    with st.container(border=True):
+        if IDENTITY["kind"] == "anonymous":
+            st.markdown('<p class="cx-kicker" style="margin:0">GUEST SESSION</p>', unsafe_allow_html=True)
+            st.caption(
+                "Scans stay in this browser session and are cleared on refresh. "
+                "Sign in to keep a private history."
+            )
+            signin_tab, register_tab = st.tabs(["Sign in", "Create account"])
+
+            with signin_tab:
+                with st.form("signin-form"):
+                    username = st.text_input("Username", key="signin-username")
+                    password = st.text_input("Password", type="password", key="signin-password")
+                    if st.form_submit_button("Sign in", width="stretch"):
+                        try:
+                            st.session_state.local_user = accounts.authenticate(
+                                HISTORY_DB, username, password
+                            )
+                            st.rerun()
+                        except accounts.AccountError as error:
+                            st.error(str(error))
+                        except sqlite3.Error as error:
+                            st.error(f"Accounts are unavailable: {error}")
+
+            with register_tab:
+                with st.form("register-form"):
+                    new_user = st.text_input("Choose a username", key="register-username")
+                    new_password = st.text_input(
+                        "Password (8+ characters)", type="password", key="register-password"
+                    )
+                    confirm_password = st.text_input(
+                        "Repeat password", type="password", key="register-confirm"
+                    )
+                    if st.form_submit_button("Create account", width="stretch"):
+                        try:
+                            st.session_state.local_user = accounts.register(
+                                HISTORY_DB, new_user, new_password, confirm_password
+                            )
+                            st.rerun()
+                        except accounts.AccountError as error:
+                            st.error(str(error))
+                        except sqlite3.Error as error:
+                            st.error(f"Accounts are unavailable: {error}")
+
+            try:
+                _sso_configured = "auth" in st.secrets
+            except Exception:
+                _sso_configured = False
+            if _sso_configured and hasattr(st, "login"):
+                if st.button("Sign in with SSO", width="stretch"):
+                    st.login()
+        else:
+            st.markdown('<p class="cx-kicker" style="margin:0">SIGNED IN</p>', unsafe_allow_html=True)
+            st.markdown(f"**{IDENTITY['label']}**")
+            stored = len(st.session_state.history)
+            st.caption(
+                f"Private history: {stored} scan{'s' if stored != 1 else ''} stored for this account."
+            )
+            if st.button("Sign out", width="stretch"):
+                st.session_state.local_user = None
+                if IDENTITY["kind"] == "oidc" and hasattr(st, "logout"):
+                    try:
+                        st.logout()
+                    except Exception:
+                        pass
+                st.session_state.history_owner = "__signed_out__"
+                st.session_state.history = []
+                st.session_state.result = None
+                st.rerun()
+
+        if HISTORY_DB_ERROR:
+            st.caption("Storage is unavailable on this host, so accounts and saved history are off.")
+
     glyphs = {
         "Project Overview": "▦",
         "X-ray Analysis": "◉",
@@ -1703,7 +1779,7 @@ elif page == "X-ray Analysis":
                         }
                         st.session_state.history = st.session_state.history + [rejected_entry]
                         try:
-                            save_persisted_record(rejected_entry)
+                            save_persisted_record(IDENTITY["key"], rejected_entry)
                         except sqlite3.Error as error:
                             st.warning(f"This rejected upload could not be saved to history: {error}")
                 else:
@@ -1794,7 +1870,7 @@ elif page == "X-ray Analysis":
                                         and row.get("Scan ID") != result["scan_id"]
                                     ] + [entry]
                                     try:
-                                        save_persisted_record(entry, result.get("pdf"))
+                                        save_persisted_record(IDENTITY["key"], entry, result.get("pdf"))
                                     except sqlite3.Error as error:
                                         st.warning(f"The prediction is ready, but it could not be saved to persistent history: {error}")
                             except FileNotFoundError as error:
@@ -2028,7 +2104,11 @@ elif page == "Analysis History":
         page_header(
             "SCREENING LOGS",
             "Analysis History",
-            "Persisted prediction records and domain gate outcomes. Image overlays remain available during the current session.",
+            (
+                f"Private history for {IDENTITY['label']}. Only you can see these scans."
+                if IDENTITY["key"]
+                else "Guest session: these scans exist only in this browser tab and disappear when you refresh."
+            ),
         )
     with header_right:
         if st.button("New X-ray Analysis", type="primary", width="stretch"):
@@ -2117,9 +2197,12 @@ elif page == "Analysis History":
                 mime="text/csv",
             )
         with a2:
-            if st.button("Clear saved history", width="stretch"):
+            if st.button(
+                "Clear my history" if IDENTITY["key"] else "Clear session history",
+                width="stretch",
+            ):
                 try:
-                    clear_persisted_history()
+                    clear_persisted_history(IDENTITY["key"])
                 except sqlite3.Error as error:
                     st.error(f"Persistent history could not be cleared: {error}")
                     st.stop()
@@ -2143,13 +2226,19 @@ elif page == "Reports":
         "Download PDF reports generated from completed model predictions.",
     )
     try:
-        reports = load_persisted_reports()
+        reports = load_persisted_reports(IDENTITY["key"])
     except sqlite3.Error as error:
         reports = []
         st.error(f"Saved reports could not be loaded: {error}")
 
     if not reports:
-        st.info("No saved PDF reports yet. Complete an X-ray analysis to generate a report.")
+        st.info(
+            "No saved PDF reports yet for this account. Complete an X-ray analysis to "
+            "generate one."
+            if IDENTITY["key"]
+            else "PDF reports are only stored for signed-in accounts. Sign in from the sidebar, "
+            "or download the report straight after an analysis (guest sessions keep nothing after a refresh)."
+        )
         if st.button("Start X-ray Analysis", type="primary"):
             st.session_state.page = "X-ray Analysis"
             st.rerun()
