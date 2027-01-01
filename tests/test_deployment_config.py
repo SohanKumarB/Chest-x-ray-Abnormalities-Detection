@@ -120,3 +120,16 @@ def test_pulmoai_secrets_bridge_sets_environment_variables():
         for key in [key for key in os.environ if key.startswith("PULMOAI_")]:
             del os.environ[key]
         os.environ.update(saved)
+
+
+def test_readme_documents_the_project():
+    text = read("README.md")
+    # the essentials a visitor must not lose in an edit
+    assert "chest-x-ray-abnormalities-detection.streamlit.app" in text, "live demo link missing"
+    assert "Not a medical device" in text, "medical disclaimer missing"
+    assert "MODEL_DIAGNOSIS.md" in text and "DEPLOYMENT.md" in text
+    assert "streamlit run app.py" in text
+    # every local markdown link in the README must resolve
+    for match in __import__("re").finditer(r"\]\((?!https?://)([^)#]+)\)", text):
+        target = REPO / match.group(1)
+        assert target.exists(), f"broken README link: {match.group(1)}"
