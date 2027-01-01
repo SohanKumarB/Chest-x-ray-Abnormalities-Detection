@@ -10,33 +10,85 @@ GPU requirement. Everything it needs is in the repository:
 | CPU at inference | ~1 core | one image ≈ 0.1–0.5 s including Grad-CAM |
 | RAM at runtime | ~600 MB–1 GB | EfficientNet-B0 + Streamlit + matplotlib |
 
-Pick one of the four options below.
+**The chosen target is Option A (Streamlit Community Cloud, public app,
+ephemeral history).** The other options are kept for reference and for moving
+later.
 
 ---
 
-## Option A — Streamlit Community Cloud (free, least work)
+## Option A — Streamlit Community Cloud  ✅ *chosen setup*
 
-1. Push this branch to GitHub (already done for
-   `arena/ccb64d65-chest-x-ray-abnormalities-dete`), then merge it if you want
-   `main` to be the deploy source.
-2. Go to <https://share.streamlit.io> → **New app** → authorise GitHub.
-3. Repository `SohanKumarB/Chest-X-ray-Abnormalities-Detection`, branch `main`,
-   main file `app.py`.
-4. **Deploy.** The first build takes 5–10 minutes because it installs PyTorch.
+Public app, no login, ephemeral history. Community Cloud builds straight from
+GitHub: every push to the deployed branch redeploys, and a change to
+`requirements.txt` triggers a dependency reinstall.
 
-What makes this work out of the box:
+### Deploy
 
-* `requirements.txt` starts with `--extra-index-url https://download.pytorch.org/whl/cpu`,
-  so the build takes the CPU wheel instead of ~2 GB of CUDA libraries.
-* `runtime.txt` pins `python-3.11`.
-* `.streamlit/config.toml` sets the 15 MB upload limit and disables usage stats.
-* No secrets are needed.
+1. Merge this branch to `main` (or deploy the branch directly — Community Cloud
+   lets you pick any branch).
+2. Sign in at <https://share.streamlit.io> → **Create app** → *"Yup, I have an app"*.
+3. Fill in:
 
-Watch out for: free apps sleep after periods of inactivity (first request after
-that takes ~30 s), and the filesystem is ephemeral — the SQLite scan history
-resets on every redeploy or restart (see *Persistence* below).
+   | field | value |
+   |---|---|
+   | Repository | `SohanKumarB/Chest-X-ray-Abnormalities-Detection` |
+   | Branch | `main` |
+   | Main file path | `app.py` |
+   | App URL | any subdomain you like |
 
----
+4. Open **Advanced settings** → **Python version: 3.11** (or 3.12). This is the
+   only place the version can be set — Community Cloud ignores `runtime.txt`
+   and `.python-version`, and the platform default moves forward over time
+   (3.12 today, newer later). Pick 3.11/3.12: PyTorch wheels lag the newest
+   Python release.
+5. Deploy. The first build takes 5–10 minutes (PyTorch is ~200 MB to download);
+   later pushes only reinstall when requirements change.
+
+No secrets are required. The optional ones are in *Configure the app* below.
+
+### Platform facts that affect this app
+
+| fact | consequence here |
+|---|---|
+| 0.078–2 CPU cores, **690 MB–2.7 GB RAM**, 50 GB storage | EfficientNet-B0 + Streamlit idles around 600 MB–1 GB, so it fits, but not with several sessions loading images at once |
+| Sleeps after **12 h with no traffic**; a visitor must click *"Yes, get this app back up!"* | First visitor after a quiet night waits ~30 s. There is no setting to disable it |
+| **Ephemeral filesystem** | `pulmoai_history.sqlite3` resets on every reboot/redeploy (accepted); the Hugging Face gate cache is also lost, so it re-downloads ~40 MB on the first upload after a reboot |
+| Runs in **US** only, public URL, no auth | Anyone with the link can upload images — the reliability guard and disclaimers are what protect the demo |
+| `enableXsrfProtection` is forced on by the platform | Matches this repo's `.streamlit/config.toml`; nothing to change |
+| No environment-variable UI, only **Secrets** | Use the `[pulmoai]` secrets table below |
+
+### Configure the app (optional)
+
+The app turns every key in the `[pulmoai]` secrets table into a `PULMOAI_*`
+environment variable before it imports the gate and the reliability guard.
+Paste this into **Advanced settings → Secrets** (or *Settings → Secrets* later):
+
+```toml
+[pulmoai]
+gate_backend = "local"      # skip the 40 MB Hugging Face download after each reboot
+confidence_floor = "0.60"   # below this top score the result is "inconclusive"
+entropy_ceiling = "0.85"    # above this flatness the result is "inconclusive"
+```
+
+Leave the block out to keep the default (`auto`): the Stage 1 gate then uses the
+Hugging Face DenseNet121 pipeline, because `huggingface.co` is reachable from
+Community Cloud. That is the stronger screen, at the cost of a one-time ~40 MB
+download per app reboot and a slower first upload (20–60 s). With
+`gate_backend = "local"` the built-in radiograph screen answers instantly and
+the app downloads nothing.
+
+Changing secrets requires a **Reboot** from *Manage app* to take effect.
+
+### Troubleshooting on Community Cloud
+
+| symptom | fix |
+|---|---|
+| Build fails on the `--extra-index-url` line in `requirements.txt` | Delete that first line; PyTorch then comes from PyPI (larger, slower to install, still works) |
+| Build fails with *"No matching distribution found for torch"* | The Python version picked in Advanced settings is too new for the torch wheels; redeploy with 3.11 |
+| *"🤯 This app has gone over its resource limits"* or *"😦 Oh no"* | Open *Manage app* → **Reboot**. Usually caused by concurrent sessions; consider `gate_backend = "local"` to save memory |
+| First upload hangs 20–60 s | The Hugging Face gate is downloading its files. Expected once per reboot |
+| Gate card says *"Offline radiograph screen"* on Cloud | The Hub was unreachable at that moment, or `gate_backend = "local"` is in secrets |
+| History disappears | Expected: the filesystem is ephemeral (see the table above) |
 
 ## Option B — Hugging Face Spaces (Docker SDK, free)
 

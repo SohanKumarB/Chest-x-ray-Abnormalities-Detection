@@ -34,7 +34,9 @@ Open <http://localhost:8501>, go to **X-ray Analysis**, and upload a chest
 X-ray. The checkpoint at `models/efficientnet_b0_best.pth` (16 MB) is required
 and is already in the repository.
 
-Environment variables worth knowing:
+Environment variables worth knowing (on Streamlit Community Cloud, where there
+is no env-var UI, put the same keys in a `[pulmoai]` secrets table — see
+[`DEPLOYMENT.md`](DEPLOYMENT.md)):
 
 | variable | default | effect |
 |---|---|---|

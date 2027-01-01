@@ -7,8 +7,11 @@ moved asset cannot silently break a deploy.
 
 from __future__ import annotations
 
+import os
 import pathlib
 import sys
+
+import pytest
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 
@@ -91,3 +94,29 @@ def test_dockerignore_keeps_repository_plumbing_out_of_the_image():
     text = read(".dockerignore")
     for entry in (".git", ".venv", "tests/", "*.sqlite3"):
         assert entry in text, f"{entry} should be excluded from the build context"
+
+
+def test_pulmoai_secrets_bridge_sets_environment_variables():
+    """Community Cloud has no env-var UI: [pulmoai] secrets must reach the app."""
+    testing = pytest.importorskip("streamlit.testing.v1")
+
+    touched = [key for key in os.environ if key.startswith("PULMOAI_")]
+    saved = {key: os.environ[key] for key in touched}
+    for key in touched:
+        del os.environ[key]
+
+    try:
+        app_test = testing.AppTest.from_file(str(REPO / "app.py"), default_timeout=180)
+        app_test.secrets["pulmoai"] = {
+            "gate_backend": "local",
+            "confidence_floor": "0.93",
+        }
+        app_test.session_state["page"] = "About Project"
+        app_test.run()
+        assert not app_test.exception
+        assert os.environ.get("PULMOAI_GATE_BACKEND") == "local"
+        assert os.environ.get("PULMOAI_CONFIDENCE_FLOOR") == "0.93"
+    finally:
+        for key in [key for key in os.environ if key.startswith("PULMOAI_")]:
+            del os.environ[key]
+        os.environ.update(saved)
