@@ -6,7 +6,11 @@ Single-file Streamlit app styled after the supplied navy clinical mockups.
 
 Expected alongside app.py:
     models/efficientnet_b0_best.pth   (required - your trained checkpoint)
-    chest_xray_validator.py           (optional - enables the domain gate)
+    chest_xray_validator.py           (Stage 1 domain gate)
+
+The domain gate tries the Hugging Face DenseNet121 pipeline first and falls back
+to its built-in offline radiograph screen, so Stage 1 is always active. Set
+PULMOAI_GATE_BACKEND=local|hf|auto to control that choice.
 """
 
 from __future__ import annotations
@@ -41,13 +45,16 @@ from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer, Table, Tabl
 from torchvision.models import efficientnet_b0
 
 try:
-    from chest_xray_validator import load_hf_validator, validate_uploaded_image
+    from chest_xray_validator import describe_gate, load_validator, validate_uploaded_image
 
     VALIDATOR_IMPORTED = True
 except Exception:
     VALIDATOR_IMPORTED = False
-    load_hf_validator = None
+    load_validator = None
     validate_uploaded_image = None
+
+    def describe_gate(_gate=None):
+        return {"name": "none", "label": "No domain gate loaded", "backend": "none"}
 
 st.set_page_config(
     page_title="AI Chest X-ray Abnormality Detection",
@@ -1005,11 +1012,14 @@ def get_model():
     return load_checkpoint()
 
 
-@st.cache_resource(show_spinner="Loading chest X-ray domain validator...")
-def get_hf_validator():
-    if not VALIDATOR_IMPORTED or load_hf_validator is None:
+@st.cache_resource(show_spinner="Loading chest X-ray domain gate...")
+def get_domain_gate():
+    if not VALIDATOR_IMPORTED or load_validator is None:
         return None
-    return load_hf_validator()
+    try:
+        return load_validator()
+    except Exception:
+        return None
 
 
 def preprocess_image(image: Image.Image):
@@ -1566,45 +1576,54 @@ elif page == "X-ray Analysis":
                 if upload_id in gate_cache:
                     gate_status, gate_detail = gate_cache[upload_id]
                 else:
-                    validator = None
-                    if VALIDATOR_IMPORTED:
-                        try:
-                            validator = get_hf_validator()
-                        except Exception:
-                            validator = None
+                    validator = get_domain_gate() if VALIDATOR_IMPORTED else None
 
                     if validator is None:
                         gate_status = "skipped"
-                        gate_detail = (
-                            "chest_xray_validator.py was not found."
-                            if not VALIDATOR_IMPORTED
-                            else "The validator model could not be loaded."
-                        )
+                        if not VALIDATOR_IMPORTED:
+                            gate_detail = "chest_xray_validator.py could not be imported."
+                        else:
+                            gate_detail = (
+                                "No domain gate could be loaded. "
+                                + str(getattr(load_validator, "last_error", "") or "")
+                            ).strip()
                     else:
+                        gate_label = describe_gate(validator)["label"]
                         try:
-                            passed, hf_result = validate_uploaded_image(
+                            passed, gate_result = validate_uploaded_image(
                                 validator, uploaded_bytes, uploaded_file.name
                             )
+                            reason = ""
+                            if isinstance(gate_result, dict):
+                                reason = str(gate_result.get("reason") or "")
+
                             if passed is True:
                                 gate_status = "passed"
                                 gate_detail = (
-                                    "In-distribution thoracic radiograph confirmed by the "
-                                    "Hugging Face gate."
+                                    f"In-domain thoracic radiograph confirmed by the "
+                                    f"{gate_label}."
                                 )
-                                if isinstance(hf_result, dict) and hf_result.get("status") == "review":
-                                    gate_detail += " The auxiliary classifier had low own-confidence."
+                                if isinstance(gate_result, dict) and gate_result.get("status") == "review":
+                                    gate_detail += (
+                                        " Flagged for review: " + (reason or "low own-confidence.")
+                                    )
                             elif passed is False:
                                 gate_status = "rejected"
-                                gate_detail = (
-                                    "The domain gate rejected this image as outside the chest "
-                                    "X-ray domain."
+                                gate_detail = f"Rejected by the {gate_label}. " + (
+                                    reason or "The image is outside the chest X-ray domain."
                                 )
                             else:
                                 gate_status = "unavailable"
-                                gate_detail = "The domain gate returned no decision."
-                        except Exception:
+                                gate_detail = (
+                                    f"The {gate_label} returned no decision. "
+                                    + (reason or "")
+                                ).strip()
+                        except Exception as error:
                             gate_status = "unavailable"
-                            gate_detail = "The domain gate raised an error for this image."
+                            gate_detail = (
+                                f"The {gate_label} raised an error for this image: "
+                                f"{type(error).__name__}: {error}"
+                            )
 
                     gate_cache[upload_id] = (gate_status, gate_detail)
 
@@ -2102,10 +2121,12 @@ elif page == "Model Information":
             "STAGE 1 • QUALITY GATE",
             "Chest X-ray Domain Gate",
             "verified_user",
-            "Optional Hugging Face gate that screens uploaded images for the chest X-ray domain before classification.",
+            "Screens uploaded images for the chest X-ray domain before classification: the "
+            "Hugging Face DenseNet121 OOD gate when reachable, otherwise the built-in "
+            "radiograph screen.",
             [
                 ("Module status", "Available" if VALIDATOR_IMPORTED else "Not installed", "#26C289" if VALIDATOR_IMPORTED else "#FF5449"),
-                ("Behaviour", "Screens upload", "#F8FAFC"),
+                ("Active backend", describe_gate(get_domain_gate())["label"] if VALIDATOR_IMPORTED else "—", "#F8FAFC"),
             ],
         )
     with row2:
@@ -2184,7 +2205,26 @@ elif page == "About Project":
             '<p class="cx-title-sm" style="margin-bottom:8px">Automated chest X-ray quality detection '
             "and lung abnormality localization</p>"
             '<p class="cx-sub">Classifies chest radiographs into Normal, Pneumonia and Tuberculosis '
-            "using EfficientNet-B0, with Grad-CAM visual explanations and an optional domain gate.</p>",
+            "using EfficientNet-B0, with Grad-CAM visual explanations and a Stage 1 domain gate "
+            "that screens out images which are not chest X-rays.</p>",
+            unsafe_allow_html=True,
+        )
+
+    _gate_info = describe_gate(get_domain_gate()) if VALIDATOR_IMPORTED else {
+        "label": "No domain gate loaded",
+        "backend": "none",
+    }
+    _gate_note = (
+        "Hugging Face DenseNet121 pipeline with an Isolation-Forest OOD gate."
+        if _gate_info["backend"] == "huggingface"
+        else "Offline radiograph screen built into this app. Install huggingface_hub "
+        "and reach the Hugging Face Hub to switch to the published DenseNet121 gate."
+    )
+    with st.container(border=True):
+        st.markdown(
+            '<p class="cx-kicker">STAGE 1 • DOMAIN GATE</p>'
+            f'<p class="cx-title-sm" style="margin-bottom:8px">{html.escape(_gate_info["label"])}</p>'
+            f'<p class="cx-sub">{html.escape(_gate_note)}</p>',
             unsafe_allow_html=True,
         )
 

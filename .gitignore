@@ -23,6 +23,9 @@ __pycache__/
 # Environment secrets
 .env
 
+# Runtime history database
+pulmoai_history.sqlite3
+
 # Additional generated folders
 originaldataset/
 processed_images/
